@@ -10,6 +10,8 @@ from astropy.time import Time
 @dataclass
 class TargetState:
 
+    tier: int
+
     outburst_score: Optional[float]
 
     priority_score: float
@@ -120,6 +122,7 @@ def evaluate_target(
         priority_score = 200
 
         return TargetState(
+            tier=tier,
             outburst_score=None,
             priority_score=priority_score,
             tonight_priority=calculate_tonight_priority(
@@ -155,6 +158,7 @@ def evaluate_target(
     )
 
     return TargetState(
+        tier=tier,
         outburst_score=outburst_score,
         priority_score=priority_score,
         tonight_priority=(

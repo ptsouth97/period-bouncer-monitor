@@ -194,10 +194,26 @@ def update_cached_data(
 
         return df
 
-
     if len(cached_df) == 0:
 
-        return cached_df
+        print(
+            f"{target}: empty cache, "
+            f"checking for updates"
+        )
+
+        new_df = get_aavso_data(
+            target,
+            days=30
+        )
+
+        if len(new_df) > 0:
+
+            new_df.to_csv(
+                cache_file,
+                index=False
+            )
+
+        return new_df
 
     latest_jd = (
         cached_df["jd_dbl"]
@@ -226,14 +242,6 @@ def update_cached_data(
         )
 
         return cached_df    
-
-    if latest_date >= end_date:
-
-        print(
-            f"{target}: cache up to date"
-        )
-
-        return cached_df
 
     print(
         f"{target}: checking for updates"
@@ -374,9 +382,6 @@ for target in targets:
 
 
 target_states = {}
-outburst_scores = {}
-days_since_observation = {}
-priority_scores = {}
 needs_observations = []
 
 visibility_data = {}
@@ -442,11 +447,11 @@ for target in targets:
 
             best_metrics = metrics
 
-            site_rankings.sort(
-                key=lambda x: x["score"],
-                reverse=True
-            )
 
+    site_rankings.sort(
+        key=lambda x: x["score"],
+        reverse=True
+    )
 
     visibility_data[target] = {
         "site": best_site,
@@ -471,24 +476,12 @@ for target in targets:
     )
 
     state = evaluate_target(
-        df,
-        tier,
-        observable_hours
+        df=df,
+        tier=tier,
+        observable_hours=observable_hours
     )
 
     target_states[target] = state
-
-    outburst_scores[target] = (
-        state.outburst_score
-    )
-
-    days_since_observation[target] = (
-        state.days_since_observation
-    )
-
-    priority_scores[target] = (
-        state.priority_score
-    )
 
     if state.no_recent_data:
 
@@ -510,7 +503,7 @@ for target in targets:
 
 sorted_targets = sorted(
     targets,
-    key=lambda t: priority_scores.get(t, -999),
+    key=lambda t: target_states[t].priority_score,
     reverse=True
 )
 
@@ -519,28 +512,9 @@ needs_observations.sort(
     reverse=True
 )
 
-tonight_priority_scores = {}
-
-for target in targets:
-
-    hours = visibility_data[target]["hours"]
-
-    if hours < 1:
-
-        tonight_priority = 0
-
-    else:
-
-        tonight_priority = (
-            priority_scores[target]
-            + hours * 5
-        )
-
-    tonight_priority_scores[target] = tonight_priority
-
 sorted_tonight_targets = sorted(
     targets,
-    key=lambda t: tonight_priority_scores[t],
+    key=lambda t: target_states[t].tonight_priority,
     reverse=True
 )
 
@@ -615,7 +589,12 @@ html += """
 <ul>
 """
 
-for target in sorted_tonight_targets[:5]:
+observable_tonight_targets = [
+    t for t in sorted_tonight_targets
+    if target_states[t].tonight_priority > 0
+]
+
+for target in observable_tonight_targets[:5]:
 
     top_sites = (
         visibility_data[target]
@@ -629,7 +608,7 @@ for target in sorted_tonight_targets[:5]:
         html += f"""
         <li>
         <b>{target}</b><br>
-        Priority: {tonight_priority_scores[target]:.1f}<br>
+        Priority: {target_states[target].tonight_priority:.1f}<br>
         Visibility: Not Observable Tonight
         </li>
         """
@@ -647,28 +626,6 @@ for target in sorted_tonight_targets[:5]:
             f"{site_info['cloud_cover']:.1f}% clouds)"
             "<br>"
         )
-
-    if best_hours < 1:
-
-        html += f"""
-        <li>
-        <b>{target}</b><br>
-        Priority: {tonight_priority_scores[target]:.1f}<br>
-        Recommended Observatories:<br>
-        {recommendations}
-        </li>
-        """
-
-    else:
-        
-        html += f"""
-        <li>
-        <b>{target}</b><br>
-        Priority: {tonight_priority_scores[target]:.1f}<br>
-        Recommended Observatories:<br>
-        {recommendations}
-        </li>
-        """
 
 html += """
 </ul>
@@ -774,13 +731,19 @@ for target in sorted_targets:
 
     filepath = f"dashboard/plots/{filename}.png"
 
-    score = outburst_scores.get(target)
+    score = (
+        target_states[target]
+        .outburst_score
+    )
     
-    priority = priority_scores[target]
+    priority = (
+        target_states[target]
+        .priority_score
+    )
 
-    age_days = days_since_observation.get(
-        target,
-        "Unknown"
+    age_days = (
+        target_states[target]
+        .days_since_observation
     )
 
     site = visibility_data[target]["site"]
@@ -908,10 +871,10 @@ email_body += (
     "----------------------------\n"
 )
 
-for target in sorted_tonight_targets[:5]:
+for target in observable_tonight_targets[:5]:
 
     score = (
-        tonight_priority_scores[target]
+        target_states[target].tonight_priority
     )
 
     top_sites = (
