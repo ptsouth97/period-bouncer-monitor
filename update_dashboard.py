@@ -627,6 +627,15 @@ for target in observable_tonight_targets[:5]:
             "<br>"
         )
 
+    html += f"""
+    <li>
+    <b>{target}</b><br>
+    Priority: {target_states[target].tonight_priority:.1f}<br>
+    Recommended Observatories:<br>
+    {recommendations}
+    </li>
+    """
+
 html += """
 </ul>
 
