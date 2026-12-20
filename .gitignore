@@ -29,3 +29,6 @@ config.py
 
 # OS files
 .DS_Store
+
+# Backup files
+*.bak
