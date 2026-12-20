@@ -988,10 +988,15 @@ for target, info in needs_observations:
 
 try:
 
-    send_summary_email(
-        subject="Period Bouncer Monitor - Daily Summary",
-        body=email_body
-    )
+    if getattr(config, "SEND_EMAIL", True):
+        send_summary_email(
+            subject="Period Bouncer Monitor - Daily Summary",
+            body=email_body
+        )
+
+    else:
+        print("Development mode: Email disabled.")
+
 
 except Exception as e:
 
