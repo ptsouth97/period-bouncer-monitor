@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from astropy.time import Time
 import time
 from datetime import datetime
+import config
 from config import (
     API_TOKEN,
     EMAIL_SENDER,
@@ -50,6 +51,9 @@ observatories = pd.read_csv(
 
 targets = targets_df["name"].tolist()
 
+# Targets whose AAVSO updates failed during this run.
+aavso_failed_targets = set()
+
 
 def get_aavso_data(target, days=100):
     """
@@ -73,20 +77,50 @@ def get_aavso_data(target, days=100):
 
     while url:
 
-        response = requests.get(
-            url,
-            headers=headers,
-            params=params if url == base_url else None
-        )
+        max_retries = 3
+        retry_count = 0
 
-        # Handle rate limits
-        if response.status_code == 429:
-            print("Rate limit reached. Waiting 60 seconds...")
-            time.sleep(60)
-            continue
+        while True:
+
+            response = requests.get(
+                url,
+                headers=headers,
+                params=params if url == base_url else None,
+                timeout=30
+            )
+
+            if response.status_code != 429:
+                break
+
+            retry_count += 1
+
+            if retry_count >= max_retries:
+                raise requests.HTTPError(
+                    f"AAVSO rate limit exceeded for {target} "
+                    f"after {max_retries} attempts.",
+                    response=response
+                )
+
+            retry_after = response.headers.get("Retry-After")
+
+            try:
+                wait_seconds = (
+                    max(1, min(float(retry_after), 120))
+                    if retry_after is not None
+                    else 60
+                )
+            except ValueError:
+                wait_seconds = 60
+
+            print(
+                f"{target}: rate limited. "
+                f"Waiting {wait_seconds:g} seconds "
+                f"(attempt {retry_count}/{max_retries})."
+            )
+
+            time.sleep(wait_seconds)
 
         response.raise_for_status()
-
         data = response.json()
 
         results.extend(data["results"])
@@ -133,8 +167,18 @@ def update_cached_data(
             f"performing full download"
         )
 
-        df = get_aavso_data(target)
+        try:
+            df = get_aavso_data(target)
 
+        except requests.RequestException as exc:
+            aavso_failed_targets.add(target)
+            print(f"WARNING: AAVSO unavailable for {target}")
+            print(f"Reason: {exc}")
+            print("No cached observations available.")
+
+            return pd.DataFrame(
+                columns=["jd_dbl", "magnitude"]
+            )
         if len(df) > 0:
 
             df.to_csv(
@@ -169,9 +213,18 @@ def update_cached_data(
             f"rebuilding cache"
         )
 
-        os.remove(cache_file)
+        try:
+            df = get_aavso_data(target)
 
-        df = get_aavso_data(target)
+        except requests.RequestException as exc:
+            aavso_failed_targets.add(target)
+            print(f"WARNING: AAVSO unavailable for {target}")
+            print(f"Reason: {exc}")
+            print("Existing empty cache preserved.")
+
+            return pd.DataFrame(
+                columns=["jd_dbl", "magnitude"]
+            )
 
         if len(df) > 0:
 
@@ -201,10 +254,19 @@ def update_cached_data(
             f"checking for updates"
         )
 
-        new_df = get_aavso_data(
-            target,
-            days=30
-        )
+        try:
+            new_df = get_aavso_data(
+                target,
+                days=30
+            )
+
+        except requests.RequestException as exc:
+            aavso_failed_targets.add(target)
+            print(f"WARNING: AAVSO unavailable for {target}")
+            print(f"Reason: {exc}")
+            print("Preserving existing empty cache.")
+
+            return cached_df
 
         if len(new_df) > 0:
 
@@ -247,10 +309,25 @@ def update_cached_data(
         f"{target}: checking for updates"
     )
 
-    new_df = get_aavso_data(
-        target,
-        days=30
-    )
+    try:
+        new_df = get_aavso_data(
+            target,
+            days=30
+        )
+
+    except requests.RequestException as exc:
+        aavso_failed_targets.add(target)
+        print(
+            f"WARNING: AAVSO update failed for {target}"
+        )
+
+        print(f"Reason: {exc}")
+
+        print(
+            f"{target}: using existing cached observations"
+        )
+
+        return cached_df
 
     if len(new_df) == 0:
 
@@ -300,22 +377,133 @@ def make_lightcurve(df, target):
         format="jd"
     ).datetime
 
-    plt.figure(figsize=(10, 5))
+    # ATLAS integration is initially limited to LL And.
+    use_atlas = target == "LL And"
 
-    plt.scatter(
+    if use_atlas:
+        fig, (ax, ax_atlas) = plt.subplots(
+            2, 1,
+            figsize=(10, 6),
+            sharex=True,
+            gridspec_kw={"height_ratios": [4, 1]}
+        )
+    else:
+        fig, ax = plt.subplots(figsize=(10, 5))
+        ax_atlas = None
+
+    # Existing AAVSO observations
+    ax.scatter(
         df["date"],
         df["magnitude"],
         s=12,
-        alpha=0.7
+        alpha=0.7,
+        color="tab:blue",
+        label="AAVSO"
     )
 
-    plt.gca().invert_yaxis()
+    ax.invert_yaxis()
 
-    plt.title(f"{target} - Last 100 Days")
-    plt.xlabel("Date")
-    plt.ylabel("Magnitude")
+    ax.set_title(f"{target} - Last 100 Days")
+    ax.set_ylabel("Magnitude")
+    ax.grid(alpha=0.3)
 
-    plt.grid(alpha=0.3)
+    if use_atlas:
+
+        from datetime import datetime, timezone
+        import math
+
+        from atlas_test import get_latest_cached_photometry
+        from atlas_analyze import load_atlas_photometry
+
+        cached_file = get_latest_cached_photometry()
+
+        if cached_file is not None:
+
+            observations = load_atlas_photometry(cached_file)
+
+            now_mjd = (
+                datetime.now(timezone.utc).timestamp()
+                / 86400.0 + 40587.0
+            )
+
+            cutoff = now_mjd - 100
+
+            colors = {
+                "c": "cyan",
+                "o": "darkorange",
+            }
+
+            markers = {
+                "c": "s",
+                "o": "o",
+            }
+
+            positions = {
+                "c": 1,
+                "o": 0,
+            }
+
+            for filter_name in ("c", "o"):
+
+                filter_obs = [
+                    obs for obs in observations
+                    if (
+                        obs["filter"] == filter_name
+                        and cutoff <= obs["mjd"] <= now_mjd
+                        and obs["err"] == 0
+                        and math.isfinite(obs["chi_n"])
+                        and 0 <= obs["chi_n"] <= 3
+                        and math.isfinite(obs["mag5sig"])
+                        and obs["mag5sig"] > 0
+                        and math.isfinite(obs["flux"])
+                        and math.isfinite(obs["flux_error"])
+                        and obs["flux_error"] > 0
+                    )
+                ]
+
+                for obs in filter_obs:
+
+                    date = Time(
+                        obs["mjd"],
+                        format="mjd"
+                    ).datetime
+
+                    deep = obs["mag5sig"] >= 19.0
+
+                    ax_atlas.scatter(
+                        date,
+                        positions[filter_name],
+                        marker=markers[filter_name],
+                        s=24,
+                        facecolors=(
+                            colors[filter_name]
+                            if deep else "none"
+                        ),
+                        edgecolors=colors[filter_name],
+                        linewidths=0.8,
+                        alpha=0.8
+                    )
+
+        ax_atlas.set_yticks([0, 1])
+        ax_atlas.set_yticklabels(["ATLAS o", "ATLAS c"])
+
+        ax_atlas.set_ylim(-0.6, 1.6)
+        ax_atlas.set_ylabel("Coverage")
+        ax_atlas.set_xlabel("Date")
+        ax_atlas.grid(alpha=0.3)
+
+        ax_atlas.text(
+            0.01,
+            0.98,
+            "Filled: 5σ limit ≥ 19 | Open: shallower",
+            transform=ax_atlas.transAxes,
+            fontsize=8,
+            va="top"
+        )
+
+    else:
+        ax.set_xlabel("Date")
+
     plt.tight_layout()
 
     filename = target.replace(" ", "_")
@@ -325,7 +513,7 @@ def make_lightcurve(df, target):
         dpi=150
     )
 
-    plt.close()
+    plt.close(fig)
 
     print(f"Saved plots/{filename}.png")
 
@@ -380,6 +568,16 @@ for target in targets:
         target
     )
 
+
+# Targets with failed AAVSO requests and no cached data.
+aavso_unavailable_targets = {
+    target
+    for target in targets
+    if (
+        target in aavso_failed_targets
+        and all_data[target].empty
+    )
+}
 
 target_states = {}
 needs_observations = []
@@ -483,7 +681,14 @@ for target in targets:
 
     target_states[target] = state
 
-    if state.no_recent_data:
+    if target in aavso_unavailable_targets:
+
+        print(
+            f"{target}: AAVSO data unavailable; "
+            "excluding from observation-needs ranking"
+        )
+
+    elif state.no_recent_data:
 
         needs_observations.append(
             (
@@ -503,8 +708,10 @@ for target in targets:
 
 sorted_targets = sorted(
     targets,
-    key=lambda t: target_states[t].priority_score,
-    reverse=True
+    key=lambda t: (
+        t in aavso_unavailable_targets,
+        -target_states[t].priority_score
+    )
 )
 
 needs_observations.sort(
@@ -514,8 +721,10 @@ needs_observations.sort(
 
 sorted_tonight_targets = sorted(
     targets,
-    key=lambda t: target_states[t].tonight_priority,
-    reverse=True
+    key=lambda t: (
+        t in aavso_unavailable_targets,
+        -target_states[t].tonight_priority
+    )
 )
 
 update_time = datetime.now().strftime(
@@ -591,7 +800,10 @@ html += """
 
 observable_tonight_targets = [
     t for t in sorted_tonight_targets
-    if target_states[t].tonight_priority > 0
+    if (
+        target_states[t].tonight_priority > 0
+        and t not in aavso_unavailable_targets
+    )
 ]
 
 for target in observable_tonight_targets[:5]:
@@ -734,6 +946,18 @@ html += """
 <div class="grid">
 """
 
+if (
+        target in aavso_failed_targets
+        and target not in aavso_unavailable_targets
+    ):
+        stats_html += """
+        <p style="color:#b45309;">
+        AAVSO update failed. Priority uses cached observations;
+        recent coverage has not been verified.
+        </p>
+        """
+
+
 for target in sorted_targets:
 
     filename = target.replace(" ", "_")
@@ -797,7 +1021,20 @@ for target in sorted_targets:
         <b>Best Time:</b> {best_time}
         """
 
-    if score is None:
+    if target in aavso_unavailable_targets:
+
+        stats_html = f"""
+        <div style="margin-bottom:15px; line-height:1.6;">
+        <b>Priority Score:</b> N/A<br>
+        <b>Status:</b> AAVSO data unavailable.<br>
+        <b>Observation coverage:</b> Unknown.<br>
+
+        {visibility_html}
+
+        </div>
+        """
+
+    elif score is None:
 
         stats_html = f"""
         <div style="margin-bottom:15px; line-height:1.6;">
@@ -987,6 +1224,34 @@ for target, info in needs_observations:
     email_body += "\n"
 
 try:
+
+    # Report AAVSO data availability in the email summary.
+    if aavso_failed_targets:
+
+        email_body += (
+            "\nAAVSO Data Availability Warnings\n"
+            "--------------------------------\n"
+        )
+
+        for target in sorted(aavso_failed_targets):
+
+            if target in aavso_unavailable_targets:
+
+                email_body += (
+                    f"{target}: DATA UNAVAILABLE\n"
+                    "AAVSO request failed and no cached "
+                    "observations are available.\n"
+                    "Observing priority could not be verified.\n\n"
+                )
+
+            else:
+
+                email_body += (
+                    f"{target}: USING CACHED DATA\n"
+                    "AAVSO request failed. Priority was "
+                    "calculated using previously cached observations.\n"
+                    "Recent coverage has not been verified.\n\n"
+                )
 
     if getattr(config, "SEND_EMAIL", True):
         send_summary_email(
