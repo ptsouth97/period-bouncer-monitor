@@ -51,28 +51,59 @@ def calculate_age_days(
     ).days
 
 
-def calculate_outburst_score(
-    df
-):
+def calculate_outburst_score(df):
+    """
+    Calculate an outburst score using actual AAVSO
+    magnitude detections, excluding upper limits.
+    """
 
-    mags = pd.to_numeric(
-        df["magnitude"],
+    if df.empty:
+        return None
+
+    detections = df.copy()
+
+    # Exclude observations reporting only upper limits.
+    if "fainterthan" in detections.columns:
+
+        upper_limits = (
+            detections["fainterthan"]
+            .astype(str)
+            .str.strip()
+            .str.lower()
+            .isin(["true", "1", "yes"])
+        )
+
+        detections = detections.loc[
+            ~upper_limits
+        ].copy()
+
+    # Ensure chronological ordering.
+    detections["jd_dbl"] = pd.to_numeric(
+        detections["jd_dbl"],
         errors="coerce"
-    ).dropna()
+    )
+
+    detections["magnitude"] = pd.to_numeric(
+        detections["magnitude"],
+        errors="coerce"
+    )
+
+    detections = (
+        detections
+        .dropna(subset=["jd_dbl", "magnitude"])
+        .sort_values("jd_dbl")
+    )
+
+    mags = detections["magnitude"]
 
     if len(mags) < 5:
         return None
 
     baseline = mags.median()
 
-    recent_mag = mags.tail(
-        min(5, len(mags))
-    ).median()
+    recent_mag = mags.tail(5).median()
 
-    return (
-        baseline
-        - recent_mag
-    )
+    return baseline - recent_mag
 
 
 def calculate_priority_score(

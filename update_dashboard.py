@@ -391,15 +391,47 @@ def make_lightcurve(df, target):
         fig, ax = plt.subplots(figsize=(10, 5))
         ax_atlas = None
 
-    # Existing AAVSO observations
-    ax.scatter(
-        df["date"],
-        df["magnitude"],
-        s=12,
-        alpha=0.7,
-        color="tab:blue",
-        label="AAVSO"
+    # Separate AAVSO detections from upper limits.
+    upper_limits = (
+        df["fainterthan"]
+        .astype(str)
+        .str.strip()
+        .str.lower()
+        .isin(["true", "1", "yes"])
     )
+
+    detections = df[
+        ~upper_limits
+    ]
+
+    limits = df[
+        upper_limits
+    ]
+
+    # Actual AAVSO detections
+    if not detections.empty:
+        ax.scatter(
+            detections["date"],
+            detections["magnitude"],
+            s=12,
+            alpha=0.7,
+            color="tab:blue",
+            label="AAVSO detections"
+        )
+
+    # AAVSO upper limits
+    ax.scatter(
+        limits["date"],
+        limits["magnitude"],
+        s=28,
+        marker="v",
+        facecolors="none",
+        edgecolors="tab:red",
+        linewidths=1.0,
+        label="AAVSO upper limits"
+    )
+
+    ax.legend(loc="best", fontsize=8)
 
     ax.invert_yaxis()
 
