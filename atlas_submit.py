@@ -1,5 +1,8 @@
 from datetime import datetime, timezone
-from atlas_test import download_atlas_job
+from atlas_test import (
+    download_atlas_job,
+    get_latest_cached_photometry,
+)
 
 import requests
 import config
@@ -288,6 +291,18 @@ def submit_atlas_job(mjd_min, mjd_max):
     return None
 
 
+def show_cached_photometry():
+    """Report the latest available cached ATLAS photometry."""
+
+    cached_file = get_latest_cached_photometry()
+
+    if cached_file is not None:
+        print(f"Cached photometry available: {cached_file}")
+        print("Note: Cached data may not represent recent observations.")
+    else:
+        print("No valid cached ATLAS photometry available.")
+
+
 def main():
 
     now = current_mjd()
@@ -300,10 +315,29 @@ def main():
     print(f"Dry run: {DRY_RUN}")
     print()
 
+    try:
+        jobs = get_existing_jobs()
 
-    jobs = get_existing_jobs()
+    except requests.RequestException as exc:
+        print()
+        print("WARNING: ATLAS API unavailable.")
+        print(f"Connection error: {exc}")
+        print("No new ATLAS request will be submitted.")
+
+        show_cached_photometry()
+        return
+
+    except (ValueError, KeyError, TypeError) as exc:
+        print()
+        print("WARNING: Invalid ATLAS API response.")
+        print(f"Error: {exc}")
+        print("No new ATLAS request will be submitted.")
+
+        show_cached_photometry()
+        return
 
     selected_job, action = select_atlas_job(jobs)
+    
 
     if selected_job:
         status = classify_atlas_job(selected_job)
@@ -321,12 +355,14 @@ def main():
     if action == "wait":
         print("ATLAS job is pending.")
         print("No duplicate request will be submitted.")
+        show_cached_photometry()
         return
 
     if action == "failed":
         print("WARNING: Most recent ATLAS job failed.")
         print(f"Error: {selected_job.get('error_msg')}")
         print("Automatic resubmission blocked.")
+        show_cached_photometry()
         return
 
     if action == "unknown":
@@ -359,6 +395,7 @@ def main():
     if action == "refresh":
         print("Existing ATLAS job exceeds the refresh interval.")
         print("A new request is eligible for submission.")
+        show_cached_photometry()
 
     elif action == "submit":
         print("No previous ATLAS job found.")
