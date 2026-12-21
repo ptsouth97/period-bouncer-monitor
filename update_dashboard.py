@@ -946,18 +946,6 @@ html += """
 <div class="grid">
 """
 
-if (
-        target in aavso_failed_targets
-        and target not in aavso_unavailable_targets
-    ):
-        stats_html += """
-        <p style="color:#b45309;">
-        AAVSO update failed. Priority uses cached observations;
-        recent coverage has not been verified.
-        </p>
-        """
-
-
 for target in sorted_targets:
 
     filename = target.replace(" ", "_")
@@ -1057,6 +1045,17 @@ for target in sorted_targets:
         {visibility_html}
 
         </div>
+        """
+
+    if (
+        target in aavso_failed_targets
+        and target not in aavso_unavailable_targets
+    ):
+        stats_html += """
+        <p style="color:#b45309;">
+        AAVSO update failed. Priority uses cached observations;
+        recent coverage has not been verified.
+        </p>
         """
 
     if os.path.exists(filepath):
