@@ -630,6 +630,18 @@ def make_lightcurve(df, target):
                         alpha=0.8
                     )
 
+        else:
+            ax_atlas.text(
+                0.5,
+                0.5,
+                "No cached ATLAS photometry available",
+                transform=ax_atlas.transAxes,
+                ha="center",
+                va="center",
+                fontsize=9,
+                color="gray"
+            )
+
         ax_atlas.set_yticks([0, 1])
         ax_atlas.set_yticklabels(["ATLAS o", "ATLAS c"])
 
