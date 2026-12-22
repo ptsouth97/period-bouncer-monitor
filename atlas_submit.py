@@ -579,13 +579,11 @@ def run_scheduled_atlas_request(
     """
     Execute one ATLAS scheduler decision.
 
-    Selects at most one target.
-
-    Live submission requires BOTH:
+    Live submission requires:
       DRY_RUN = False
       allow_live = True
 
-    Does not modify AAVSO priorities.
+    Rechecks the ATLAS queue before submission.
     """
 
     selected = choose_next_atlas_request(jobs)
@@ -603,7 +601,7 @@ def run_scheduled_atlas_request(
     print(f"Priority: {selected['priority']}")
     print(f"Action: {selected['action']}")
 
-    # Two independent submission safeguards.
+    # Independent submission safeguards.
     if DRY_RUN or not allow_live:
 
         print()
@@ -612,8 +610,47 @@ def run_scheduled_atlas_request(
 
         return selected
 
-    # The submission function performs its own
-    # persistent ledger reservation and checks.
+    # Obtain a fresh queue snapshot.
+    print()
+    print("Refreshing ATLAS queue before submission...")
+
+    try:
+        fresh_jobs = get_existing_jobs()
+
+        if not isinstance(fresh_jobs, list):
+            raise ValueError(
+                "Invalid ATLAS queue response."
+            )
+
+    except Exception as exc:
+
+        print(
+            f"WARNING: Cannot refresh ATLAS queue: {exc}"
+        )
+        print("Submission blocked.")
+
+        return None
+
+    # Recheck the selected target.
+    job, fresh_action = select_atlas_job(
+        fresh_jobs,
+        target_name=target_name,
+    )
+
+    print(f"Updated ATLAS action: {fresh_action}")
+
+    if fresh_action not in ("submit", "refresh"):
+
+        print(
+            "Target is no longer eligible "
+            "for an ATLAS request."
+        )
+        print("Submission blocked.")
+
+        return None
+
+    # The submission function performs the
+    # persistent ledger reservation.
     result = submit_atlas_job(
         mjd_min,
         mjd_max,
