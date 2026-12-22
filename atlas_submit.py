@@ -3,9 +3,14 @@ from atlas_test import (
     download_atlas_job,
     get_latest_cached_photometry,
 )
+from astropy.coordinates import SkyCoord
+import astropy.units as u
+
+from atlas_test import get_target_coordinates
 
 import requests
 import config
+import pandas as pd
 
 
 # Target configuration
@@ -153,34 +158,43 @@ def classify_atlas_job(job):
     return "pending"
 
 
-def select_atlas_job(jobs):
+def select_atlas_job(jobs, target_name=TARGET_NAME):
     """
-    Select the relevant ATLAS job for the target.
+    Select an existing ATLAS job for a specified target.
 
-    Priority:
+    Target coordinates are read from targets.csv.
+
+    Selection policy:
       1. Pending jobs block duplicate submissions.
       2. The newest failed job blocks automatic retries.
-      3. The newest completed job is reusable within
-         the refresh interval.
+      3. Recent completed jobs are reused.
       4. Older completed jobs are eligible for refresh.
 
     Returns:
         (job, action)
     """
 
+    target_coords = get_target_coordinates(target_name)
+
     target_jobs = []
 
     for job in jobs:
+
         try:
-            job_ra = float(job["ra"])
-            job_dec = float(job["dec"])
+            job_coords = SkyCoord(
+                ra=float(job["ra"]) * u.deg,
+                dec=float(job["dec"]) * u.deg,
+                frame="icrs"
+            )
+
         except (KeyError, TypeError, ValueError):
             continue
 
-        if (
-            abs(job_ra - RA) < 0.00001
-            and abs(job_dec - DEC) < 0.00001
-        ):
+        separation = target_coords.separation(
+            job_coords
+        ).arcsec
+
+        if separation <= 2.0:
             target_jobs.append(job)
 
     if not target_jobs:
@@ -189,15 +203,17 @@ def select_atlas_job(jobs):
     # Newest jobs first.
     target_jobs.sort(
         key=lambda job: job.get("timestamp") or "",
-        reverse=True,
+        reverse=True
     )
 
-    # Never submit while a job is processing.
+    # Pending jobs prevent duplicate submissions.
     for job in target_jobs:
+
         if classify_atlas_job(job) == "pending":
             return job, "wait"
 
     newest_job = target_jobs[0]
+
     status = classify_atlas_job(newest_job)
 
     if status == "failed":
@@ -205,7 +221,6 @@ def select_atlas_job(jobs):
 
     age = job_age_hours(newest_job)
 
-    # Missing timestamps must not trigger submissions.
     if age is None:
         return newest_job, "unknown"
 
@@ -215,9 +230,15 @@ def select_atlas_job(jobs):
     return newest_job, "refresh"
 
 
-def submit_atlas_job(mjd_min, mjd_max):
+def submit_atlas_job(
+    mjd_min,
+    mjd_max,
+    target_name=TARGET_NAME
+):
     """
-    Submit a new ATLAS forced-photometry request.
+    Submit ATLAS forced photometry for a specified target.
+
+    Coordinates are retrieved from targets.csv.
 
     Returns the created job dictionary on success.
     Does not automatically retry failed submissions.
@@ -227,20 +248,26 @@ def submit_atlas_job(mjd_min, mjd_max):
         print("DRY RUN: Submission blocked.")
         return None
 
+    # Retrieve target-specific coordinates.
+    coords = get_target_coordinates(target_name)
+
+    ra = coords.ra.deg
+    dec = coords.dec.deg
+
     url = f"{BASE_URL}/queue/"
 
     payload = {
-        "ra": RA,
-        "dec": DEC,
+        "ra": ra,
+        "dec": dec,
         "mjd_min": round(mjd_min, 3),
         "mjd_max": round(mjd_max, 3),
         "send_email": False,
     }
 
     print("Submitting new ATLAS forced-photometry request...")
-    print(f"Target: {TARGET_NAME}")
-    print(f"RA: {RA}")
-    print(f"Dec: {DEC}")
+    print(f"Target: {target_name}")
+    print(f"RA: {ra:.6f}")
+    print(f"Dec: {dec:.6f}")
     print(f"MJD range: {mjd_min:.3f} - {mjd_max:.3f}")
 
     try:
@@ -266,6 +293,7 @@ def submit_atlas_job(mjd_min, mjd_max):
 
         try:
             job = response.json()
+
         except ValueError:
             print(
                 "ATLAS accepted the request, but its response "
@@ -275,6 +303,7 @@ def submit_atlas_job(mjd_min, mjd_max):
 
         print()
         print("ATLAS job submitted successfully.")
+        print(f"Target: {target_name}")
         print(f"Job ID: {job.get('id')}")
         print(f"Finished: {job.get('finished')}")
         print(f"Result URL: {job.get('result_url')}")
@@ -285,137 +314,253 @@ def submit_atlas_job(mjd_min, mjd_max):
         print("ATLAS rate limit reached. No automatic retry.")
         return None
 
-    print(f"ATLAS submission returned HTTP {response.status_code}")
-    print("Check the ATLAS queue before attempting another submission.")
+    print(
+        f"ATLAS submission returned HTTP "
+        f"{response.status_code}"
+    )
+
+    print(
+        "Check the ATLAS queue before attempting "
+        "another submission."
+    )
 
     return None
 
 
-def show_cached_photometry():
-    """Report the latest available cached ATLAS photometry."""
+def show_cached_photometry(target_name=TARGET_NAME):
+    """
+    Report the latest valid cached ATLAS photometry
+    for the specified target.
 
-    cached_file = get_latest_cached_photometry()
+    Does not contact the ATLAS API.
+    """
+
+    cached_file = get_latest_cached_photometry(
+        target_name
+    )
 
     if cached_file is not None:
+
+        print(f"Target: {target_name}")
         print(f"Cached photometry available: {cached_file}")
-        print("Note: Cached data may not represent recent observations.")
+
+        print(
+            "Note: Cached data may not represent "
+            "recent observations."
+        )
+
     else:
-        print("No valid cached ATLAS photometry available.")
+
+        print(
+            f"No valid cached ATLAS photometry "
+            f"available for {target_name}."
+        )
+
+    return cached_file
 
 
-def main():
+def main(target_names=None):
+    """
+    Process ATLAS jobs for multiple targets.
+
+    Initial development version:
+      - Retrieves existing jobs once.
+      - Matches jobs by target coordinates.
+      - Reuses completed photometry.
+      - Preserves cached results.
+      - Identifies refresh candidates.
+      - Never submits new jobs.
+    """
+
+    if target_names is None:
+
+        targets_df = pd.read_csv("targets.csv")
+
+        target_names = (
+            targets_df["name"]
+            .dropna()
+            .astype(str)
+            .tolist()
+        )
 
     now = current_mjd()
 
     mjd_min = now - LOOKBACK_DAYS
     mjd_max = now
 
-    print(f"Target: {TARGET_NAME}")
-    print(f"Requested interval: {mjd_min:.3f} - {mjd_max:.3f}")
-    print(f"Dry run: {DRY_RUN}")
+    print("ATLAS MULTI-TARGET MONITOR")
+    print("=" * 50)
+
+    print(f"Targets: {len(target_names)}")
+    print(f"MJD interval: {mjd_min:.3f} - {mjd_max:.3f}")
+    print("Live submissions: DISABLED")
     print()
 
+    # Retrieve the ATLAS job list once.
     try:
         jobs = get_existing_jobs()
 
-    except requests.RequestException as exc:
-        print()
+    except (
+        requests.RequestException,
+        ValueError,
+        KeyError,
+        TypeError,
+    ) as exc:
+
         print("WARNING: ATLAS API unavailable.")
-        print(f"Connection error: {exc}")
-        print("No new ATLAS request will be submitted.")
-
-        show_cached_photometry()
-        return
-
-    except (ValueError, KeyError, TypeError) as exc:
-        print()
-        print("WARNING: Invalid ATLAS API response.")
         print(f"Error: {exc}")
-        print("No new ATLAS request will be submitted.")
-
-        show_cached_photometry()
-        return
-
-    selected_job, action = select_atlas_job(jobs)
-    
-
-    if selected_job:
-        status = classify_atlas_job(selected_job)
-        age = job_age_hours(selected_job)
-
-        print(f"Existing job: {selected_job['id']}")
-        print(f"Status: {status}")
-        print(f"Submitted: {selected_job.get('timestamp')}")
-
-        if age is not None:
-            print(f"Job age: {age:.2f} hours")
-
+        print("Using available cached photometry.")
         print()
 
-    if action == "wait":
-        print("ATLAS job is pending.")
-        print("No duplicate request will be submitted.")
-        show_cached_photometry()
-        return
-
-    if action == "failed":
-        print("WARNING: Most recent ATLAS job failed.")
-        print(f"Error: {selected_job.get('error_msg')}")
-        print("Automatic resubmission blocked.")
-        show_cached_photometry()
-        return
-
-    if action == "unknown":
-        print("Job timestamp unavailable.")
-        print("Automatic resubmission blocked.")
-        return
-
-    if action == "reuse":
-        print("Existing ATLAS job is within the refresh interval.")
-        print("No new request required.")
-
-        job_id = selected_job["id"]
-
-        if classify_atlas_job(selected_job) == "completed":
-            print()
-            print("Retrieving completed ATLAS photometry...")
-
-            try:
-                output_file = download_atlas_job(job_id)
-
-                if output_file:
-                    print(f"Photometry available: {output_file}")
-
-            except Exception as exc:
-                print(f"ATLAS download failed: {exc}")
-                print("Existing AAVSO monitoring is unaffected.")
+        for target_name in target_names:
+            show_cached_photometry(target_name)
 
         return
 
-    if action == "refresh":
-        print("Existing ATLAS job exceeds the refresh interval.")
-        print("A new request is eligible for submission.")
-        show_cached_photometry()
-
-    elif action == "submit":
-        print("No previous ATLAS job found.")
-        print("A new request is eligible for submission.")
-
+    print(f"Existing ATLAS jobs retrieved: {len(jobs)}")
     print()
 
-    if DRY_RUN:
-        print("DRY RUN: A new ATLAS request would be submitted.")
-        return
+    results = {}
 
-    new_job = submit_atlas_job(mjd_min, mjd_max)
+    for target_name in target_names:
 
-    if new_job is not None:
+        print("=" * 50)
+        print(f"Target: {target_name}")
+        print("-" * 50)
+
+        try:
+
+            selected_job, action = select_atlas_job(
+                jobs,
+                target_name=target_name
+            )
+
+            results[target_name] = action
+
+            if selected_job is not None:
+
+                status = classify_atlas_job(
+                    selected_job
+                )
+
+                age = job_age_hours(
+                    selected_job
+                )
+
+                print(
+                    f"Existing job: "
+                    f"{selected_job['id']}"
+                )
+
+                print(f"Status: {status}")
+
+                if age is not None:
+                    print(f"Job age: {age:.2f} hours")
+
+            if action == "wait":
+
+                print("ATLAS job is pending.")
+                print("No duplicate request required.")
+
+                show_cached_photometry(
+                    target_name
+                )
+
+            elif action == "failed":
+
+                print("WARNING: Most recent ATLAS job failed.")
+                print("Automatic resubmission blocked.")
+
+                show_cached_photometry(
+                    target_name
+                )
+
+            elif action == "unknown":
+
+                print("Job timestamp unavailable.")
+                print("Automatic resubmission blocked.")
+
+                show_cached_photometry(
+                    target_name
+                )
+
+            elif action == "reuse":
+
+                print("Existing ATLAS job is reusable.")
+
+                if (
+                    classify_atlas_job(selected_job)
+                    == "completed"
+                ):
+
+                    output_file = download_atlas_job(
+                        selected_job["id"],
+                        target_name=target_name
+                    )
+
+                    if output_file is not None:
+                        print(
+                            f"Photometry available: "
+                            f"{output_file}"
+                        )
+
+            elif action == "refresh":
+
+                print(
+                    "Existing ATLAS job exceeds "
+                    "the refresh interval."
+                )
+
+                show_cached_photometry(
+                    target_name
+                )
+
+                print(
+                    "DRY RUN: A new ATLAS request "
+                    "would be submitted."
+                )
+
+            elif action == "submit":
+
+                print("No existing ATLAS job found.")
+
+                show_cached_photometry(
+                    target_name
+                )
+
+                print(
+                    "DRY RUN: A new ATLAS request "
+                    "would be submitted."
+                )
+
+        except Exception as exc:
+
+            print(
+                f"WARNING: ATLAS processing failed "
+                f"for {target_name}: {exc}"
+            )
+
+            results[target_name] = "error"
+
+            show_cached_photometry(
+                target_name
+            )
+
         print()
-        print(f"New ATLAS job created: {new_job.get('id')}")
-    else:
-        print()
-        print("No confirmed new job.")
-        print("Check the ATLAS queue before retrying.")
+
+    print("=" * 50)
+    print("ATLAS PROCESSING SUMMARY")
+    print("=" * 50)
+
+    for target_name, action in results.items():
+
+        print(
+            f"{target_name}: {action}"
+        )
+
+    print()
+    print("No new ATLAS jobs were submitted.")
+    print("AAVSO priorities remain unchanged.")
 
 
 if __name__ == "__main__":
