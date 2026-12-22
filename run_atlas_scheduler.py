@@ -46,7 +46,7 @@ def main():
     except Exception as exc:
         print(f"ATLAS queue retrieval failed: {exc}")
         print("Scheduling blocked.")
-        return
+        return False
 
     print(f"Existing ATLAS jobs: {len(jobs)}")
 
@@ -69,6 +69,8 @@ def main():
 
     print()
     print("No ATLAS requests submitted.")
+
+    return True
 
 
 if __name__ == "__main__":

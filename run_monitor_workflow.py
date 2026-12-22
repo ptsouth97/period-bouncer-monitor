@@ -43,8 +43,13 @@ def main():
     print("STEP 3: ATLAS SCHEDULER EVALUATION")
     print("=" * 60)
 
-    run_atlas_scheduler.main()
+    scheduler_success = run_atlas_scheduler.main()
 
+    if scheduler_success is not True:
+        raise RuntimeError(
+            "ATLAS scheduler evaluation failed. "
+            "Integrated workflow incomplete."
+        )
     print()
     print("INTEGRATED WORKFLOW COMPLETE")
     print("=" * 60)
