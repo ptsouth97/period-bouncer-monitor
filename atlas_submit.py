@@ -247,6 +247,57 @@ def select_atlas_job(jobs, target_name=TARGET_NAME):
     return newest_job, "refresh"
 
 
+def find_latest_completed_atlas_job(jobs, target_name):
+    """
+    Find the newest completed ATLAS job for a target.
+
+    This function is used for photometry synchronization,
+    independently of submission scheduling.
+
+    Pending and failed jobs are ignored.
+
+    No API requests or submissions are performed.
+    """
+
+    target_coords = get_target_coordinates(target_name)
+
+    completed_jobs = []
+
+    for job in jobs:
+
+        if classify_atlas_job(job) != "completed":
+            continue
+
+        try:
+            job_coords = SkyCoord(
+                ra=float(job["ra"]) * u.deg,
+                dec=float(job["dec"]) * u.deg,
+                frame="icrs"
+            )
+
+            separation = target_coords.separation(
+                job_coords
+            ).arcsec
+
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        if separation > 2.0:
+            continue
+
+        completed_jobs.append(job)
+
+    if not completed_jobs:
+        return None
+
+    completed_jobs.sort(
+        key=lambda job: job.get("timestamp") or "",
+        reverse=True
+    )
+
+    return completed_jobs[0]
+
+
 def verify_aavso_submission_freshness(target_name):
     """
     Verify AAVSO coverage before an ATLAS submission.
@@ -896,6 +947,28 @@ def main(target_names=None):
         print("-" * 50)
 
         try:
+
+            # Synchronize completed photometry independently
+            # of the ATLAS submission decision.
+            completed_job = find_latest_completed_atlas_job(
+                jobs,
+                target_name
+            )
+
+            if completed_job is not None:
+
+                output_file = download_atlas_job(
+                    completed_job["id"],
+                    target_name=target_name
+                )
+
+                if output_file is not None:
+                    print(
+                        f"Completed photometry available: "
+                        f"{output_file}"
+                    )
+
+
 
             selected_job, action = select_atlas_job(
                 jobs,
