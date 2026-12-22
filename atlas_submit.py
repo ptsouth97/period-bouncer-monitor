@@ -978,9 +978,22 @@ def main(target_names=None):
                     "the refresh interval."
                 )
 
-                show_cached_photometry(
-                    target_name
-                )
+                if (
+                    selected_job is not None
+                    and classify_atlas_job(selected_job)
+                    == "completed"
+                ):
+
+                    output_file = download_atlas_job(
+                        selected_job["id"],
+                        target_name=target_name
+                    )
+
+                    if output_file is not None:
+                        print(
+                            f"Photometry available: "
+                            f"{output_file}"
+                        )
 
                 print(
                     "DRY RUN: A new ATLAS request "
