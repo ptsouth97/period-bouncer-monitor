@@ -19,6 +19,8 @@ from atlas_ledger import (
     update_submission,
 )
 from aavso_refresh_status import is_refresh_fresh
+import math
+from astropy.time import Time
 
 
 # Target configuration
@@ -244,6 +246,77 @@ def select_atlas_job(jobs, target_name=TARGET_NAME):
     return newest_job, "refresh"
 
 
+def verify_aavso_submission_freshness(target_name):
+    """
+    Verify AAVSO coverage before an ATLAS submission.
+
+    Requires:
+      - An existing, readable AAVSO cache.
+      - A valid latest observation timestamp.
+      - A successful refresh within 24 hours.
+      - A refresh lookback covering the cached
+        observation history.
+
+    Returns True only when all checks pass.
+    """
+
+    cache_name = target_name.replace(" ", "_")
+    cache_file = Path("cache") / f"{cache_name}.csv"
+
+    if not cache_file.exists():
+        print(
+            f"{target_name}: AAVSO cache unavailable."
+        )
+        return False
+
+    try:
+        df = pd.read_csv(cache_file)
+
+        if df.empty:
+            return False
+
+        latest_jd = pd.to_numeric(
+            df["jd_dbl"],
+            errors="coerce"
+        ).max()
+
+        if not math.isfinite(latest_jd):
+            return False
+
+        age_days = Time.now().jd - latest_jd
+
+        if not math.isfinite(age_days):
+            return False
+
+        if age_days < -1:
+            return False
+
+        required_lookback = max(
+            30,
+            math.ceil(max(0, age_days)) + 2
+        )
+
+        return is_refresh_fresh(
+            target_name,
+            max_age_hours=24,
+            minimum_lookback_days=required_lookback,
+        )
+
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+    ) as exc:
+
+        print(
+            f"{target_name}: AAVSO freshness "
+            f"verification failed: {exc}"
+        )
+
+        return False
+
+
 def submit_atlas_job(
     mjd_min,
     mjd_max,
@@ -262,6 +335,19 @@ def submit_atlas_job(
     # Never reserve or submit during dry runs.
     if DRY_RUN:
         print("DRY RUN: Submission blocked.")
+        return None
+
+    # Final AAVSO verification before any
+    # submission reservation or HTTP POST.
+    if not verify_aavso_submission_freshness(
+        target_name
+    ):
+        print(
+            f"ATLAS submission blocked for {target_name}."
+        )
+        print(
+            "AAVSO coverage freshness is not verified."
+        )
         return None
 
     # Resolve coordinates before reserving.
