@@ -11,11 +11,8 @@ contact the ATLAS API or submit jobs.
 from astropy import units as u
 from astropy.coordinates import AltAz, EarthLocation, get_sun
 from astropy.time import Time
-from astropy.utils import iers
 import numpy as np
 
-# Prevent IERS auto-download during routine scheduler checks.
-iers.conf.auto_download = False
 
 MIN_TARGET_ALT_DEG = 30.0
 MAX_SUN_ALT_DEG = -18.0
