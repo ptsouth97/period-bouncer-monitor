@@ -303,17 +303,34 @@ def update_cached_data(
             f"{target}: cache up to date"
         )
 
-        return cached_df    
+        return cached_df
+
+    # Request enough history to overlap the
+    # latest cached observation.
+    cache_age_days = (
+        end_date - latest_date
+    ).days
+
+    lookback_days = max(
+        30,
+        cache_age_days + 2
+    )
 
     print(
         f"{target}: checking for updates"
     )
 
+    print(
+        f"AAVSO refresh lookback: "
+        f"{lookback_days} days"
+    )
+
     try:
         new_df = get_aavso_data(
             target,
-            days=30
+            days=lookback_days
         )
+
 
     except requests.RequestException as exc:
         aavso_failed_targets.add(target)
@@ -552,355 +569,296 @@ def make_lightcurve(df, target):
 
 ### Main program ###
 
-weather_data = {}
-
-for _, site in observatories.iterrows():
-
-    cloud_cover = get_weather_forecast(
-        site["latitude"],
-        site["longitude"]
-    )
-
-    weather_data[
-        site["name"]
-    ] = cloud_cover
-
-    print(
-        f"{site['name']}: "
-        f"{cloud_cover}% clouds"
-    )
-
-os.makedirs("plots", exist_ok=True)
-
-all_data = {}
-
-for target in targets:
-
-    print(f"Downloading {target}")
-
-    filename = (
-        target
-        .replace(" ", "_")
-    )
-
-    cache_file = (
-        f"cache/{filename}.csv"
-    )
-
-    df = update_cached_data(
-        target,
-        cache_file
-    )
-
-    all_data[target] = df
-
-    make_lightcurve(df, target)
-
-    create_target_page(
-        target
-    )
+def main():
 
 
-# Targets with failed AAVSO requests and no cached data.
-aavso_unavailable_targets = {
-    target
-    for target in targets
-    if (
-        target in aavso_failed_targets
-        and all_data[target].empty
-    )
-}
-
-target_states = {}
-needs_observations = []
-
-visibility_data = {}
-
-for target in targets:
-
-    target_row = targets_df[
-        targets_df["name"] == target
-    ].iloc[0]
-
-    best_site = None
-    best_metrics = None
-    best_hours = -1
-
-    site_rankings = []
+    weather_data = {}
 
     for _, site in observatories.iterrows():
 
-        metrics = get_visibility_metrics(
-            target_row["ra"],
-            target_row["dec"],
+        cloud_cover = get_weather_forecast(
             site["latitude"],
-            site["longitude"],
-            site["elevation_m"]
+            site["longitude"]
         )
 
-        cloud_cover = weather_data[
+        weather_data[
             site["name"]
-        ]
+        ] = cloud_cover
 
-        weather_adjusted_score = (
-            metrics["observable_hours"]
-            + metrics["max_altitude"] / 20
-            - cloud_cover / 20
+        print(
+            f"{site['name']}: "
+            f"{cloud_cover}% clouds"
         )
 
-        site_rankings.append(
-            {
-                "site": site["name"],
-                "hours": metrics["observable_hours"],
-                "altitude": metrics["max_altitude"],
-                "best_time": metrics["best_time"],
-                "cloud_cover": cloud_cover,
-                "quality": cloud_quality(
-                    cloud_cover
-                ),
-                "score": weather_adjusted_score
-            }
+    os.makedirs("plots", exist_ok=True)
+
+    all_data = {}
+
+    for target in targets:
+
+        print(f"Downloading {target}")
+
+        filename = (
+            target
+            .replace(" ", "_")
         )
 
+        cache_file = (
+            f"cache/{filename}.csv"
+        )
+
+        df = update_cached_data(
+            target,
+            cache_file
+        )
+
+        all_data[target] = df
+
+        make_lightcurve(df, target)
+
+        create_target_page(
+            target
+        )
+
+
+    # Targets with failed AAVSO requests and no cached data.
+    aavso_unavailable_targets = {
+        target
+        for target in targets
         if (
-            metrics["observable_hours"]
-            > best_hours
-        ):
+            target in aavso_failed_targets
+            and all_data[target].empty
+        )
+    }
 
-            best_hours = (
-                metrics["observable_hours"]
+    target_states = {}
+    needs_observations = []
+
+    visibility_data = {}
+
+    for target in targets:
+
+        target_row = targets_df[
+            targets_df["name"] == target
+        ].iloc[0]
+
+        best_site = None
+        best_metrics = None
+        best_hours = -1
+
+        site_rankings = []
+
+        for _, site in observatories.iterrows():
+
+            metrics = get_visibility_metrics(
+                target_row["ra"],
+                target_row["dec"],
+                site["latitude"],
+                site["longitude"],
+                site["elevation_m"]
             )
 
-            best_site = (
+            cloud_cover = weather_data[
                 site["name"]
+            ]
+
+            weather_adjusted_score = (
+                metrics["observable_hours"]
+                + metrics["max_altitude"] / 20
+                - cloud_cover / 20
             )
 
-            best_metrics = metrics
+            site_rankings.append(
+                {
+                    "site": site["name"],
+                    "hours": metrics["observable_hours"],
+                    "altitude": metrics["max_altitude"],
+                    "best_time": metrics["best_time"],
+                    "cloud_cover": cloud_cover,
+                    "quality": cloud_quality(
+                        cloud_cover
+                    ),
+                    "score": weather_adjusted_score
+                }
+            )
+
+            if (
+                metrics["observable_hours"]
+                > best_hours
+            ):
+
+                best_hours = (
+                    metrics["observable_hours"]
+                )
+
+                best_site = (
+                    site["name"]
+                )
+
+                best_metrics = metrics
 
 
-    site_rankings.sort(
-        key=lambda x: x["score"],
+        site_rankings.sort(
+            key=lambda x: x["score"],
+            reverse=True
+        )
+
+        visibility_data[target] = {
+            "site": best_site,
+            "hours": best_metrics["observable_hours"],
+            "altitude": best_metrics["max_altitude"],
+            "best_time": best_metrics["best_time"],
+            "rankings": site_rankings
+        }
+
+    for target in targets:
+
+        df = all_data[target]
+
+        target_row = targets_df[
+            targets_df["name"] == target
+        ].iloc[0]
+
+        tier = target_row["tier"]
+
+        observable_hours = (
+            visibility_data[target]["hours"]
+        )
+
+        state = evaluate_target(
+            df=df,
+            tier=tier,
+            observable_hours=observable_hours
+        )
+
+        target_states[target] = state
+
+        if target in aavso_unavailable_targets:
+
+            print(
+                f"{target}: AAVSO data unavailable; "
+                "excluding from observation-needs ranking"
+            )
+
+        elif state.no_recent_data:
+
+            needs_observations.append(
+                (
+                    target,
+                    float("inf")
+                )
+            )
+
+        elif state.needs_observation:
+
+            needs_observations.append(
+                (
+                    target,
+                    state.days_since_observation
+                )
+            )
+
+    sorted_targets = sorted(
+        targets,
+        key=lambda t: (
+            t in aavso_unavailable_targets,
+            -target_states[t].priority_score
+        )
+    )
+
+    needs_observations.sort(
+        key=lambda x: x[1],
         reverse=True
     )
 
-    visibility_data[target] = {
-        "site": best_site,
-        "hours": best_metrics["observable_hours"],
-        "altitude": best_metrics["max_altitude"],
-        "best_time": best_metrics["best_time"],
-        "rankings": site_rankings
+    sorted_tonight_targets = sorted(
+        targets,
+        key=lambda t: (
+            t in aavso_unavailable_targets,
+            -target_states[t].tonight_priority
+        )
+    )
+
+    update_time = datetime.now().strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+    html = """
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <title>Period Bouncer Monitor</title>
+
+    <style>
+
+    body {
+        font-family: Arial, sans-serif;
+        margin: 20px;
+        background-color: #f5f5f5;
     }
 
-for target in targets:
+    .summary-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 30px;
+        margin-bottom: 30px;
+    }
 
-    df = all_data[target]
+    .summary-box {
+        background: white;
+        padding: 15px;
+        border-radius: 10px;
+        box-shadow: 0px 2px 5px rgba(0,0,0,0.2);
+    }
 
-    target_row = targets_df[
-        targets_df["name"] == target
-    ].iloc[0]
+    .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(500px, 1fr));
+        gap: 20px;
+    }
 
-    tier = target_row["tier"]
+    .card {
+        background: white;
+        padding: 10px;
+        border-radius: 10px;
+        box-shadow: 0px 2px 5px rgba(0,0,0,0.2);
+    }
 
-    observable_hours = (
-        visibility_data[target]["hours"]
-    )
+    .card img {
+        width: 100%;
+    }
 
-    state = evaluate_target(
-        df=df,
-        tier=tier,
-        observable_hours=observable_hours
-    )
+    </style>
 
-    target_states[target] = state
+    </head>
 
-    if target in aavso_unavailable_targets:
+    <body>
 
-        print(
-            f"{target}: AAVSO data unavailable; "
-            "excluding from observation-needs ranking"
-        )
+    <h1>Period Bouncer Monitor</h1>
 
-    elif state.no_recent_data:
-
-        needs_observations.append(
-            (
-                target,
-                float("inf")
-            )
-        )
-
-    elif state.needs_observation:
-
-        needs_observations.append(
-            (
-                target,
-                state.days_since_observation
-            )
-        )
-
-sorted_targets = sorted(
-    targets,
-    key=lambda t: (
-        t in aavso_unavailable_targets,
-        -target_states[t].priority_score
-    )
-)
-
-needs_observations.sort(
-    key=lambda x: x[1],
-    reverse=True
-)
-
-sorted_tonight_targets = sorted(
-    targets,
-    key=lambda t: (
-        t in aavso_unavailable_targets,
-        -target_states[t].tonight_priority
-    )
-)
-
-update_time = datetime.now().strftime(
-    "%Y-%m-%d %H:%M:%S"
-)
-
-html = """
-<!DOCTYPE html>
-<html>
-<head>
-<title>Period Bouncer Monitor</title>
-
-<style>
-
-body {
-    font-family: Arial, sans-serif;
-    margin: 20px;
-    background-color: #f5f5f5;
-}
-
-.summary-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 30px;
-    margin-bottom: 30px;
-}
-
-.summary-box {
-    background: white;
-    padding: 15px;
-    border-radius: 10px;
-    box-shadow: 0px 2px 5px rgba(0,0,0,0.2);
-}
-
-.grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(500px, 1fr));
-    gap: 20px;
-}
-
-.card {
-    background: white;
-    padding: 10px;
-    border-radius: 10px;
-    box-shadow: 0px 2px 5px rgba(0,0,0,0.2);
-}
-
-.card img {
-    width: 100%;
-}
-
-</style>
-
-</head>
-
-<body>
-
-<h1>Period Bouncer Monitor</h1>
-
-<p>
-Last Updated: """ + update_time + """
-</p>
-"""
-html += """
-<div class="summary-grid">
-
-<div class="summary-box">
-
-<h2>Tonight's Highest Priority Targets</h2>
-
-<ul>
-"""
-
-observable_tonight_targets = [
-    t for t in sorted_tonight_targets
-    if (
-        target_states[t].tonight_priority > 0
-        and t not in aavso_unavailable_targets
-    )
-]
-
-for target in observable_tonight_targets[:5]:
-
-    top_sites = (
-        visibility_data[target]
-        ["rankings"][:3]
-    )
-
-    best_hours = top_sites[0]["hours"]
-
-    if best_hours < 1:
-
-        html += f"""
-        <li>
-        <b>{target}</b><br>
-        Priority: {target_states[target].tonight_priority:.1f}<br>
-        Visibility: Not Observable Tonight
-        </li>
-        """
-
-        continue
-
-    recommendations = ""
-
-    for site_info in top_sites:
-
-        recommendations += (
-            f"{site_info['site']} "
-            f"({site_info['hours']:.1f} hr, "
-            f"{site_info['quality']}, "
-            f"{site_info['cloud_cover']:.1f}% clouds)"
-            "<br>"
-        )
-
-    html += f"""
-    <li>
-    <b>{target}</b><br>
-    Priority: {target_states[target].tonight_priority:.1f}<br>
-    Recommended Observatories:<br>
-    {recommendations}
-    </li>
+    <p>
+    Last Updated: """ + update_time + """
+    </p>
     """
-
-html += """
-</ul>
-
-</div>
-
-<div class="summary-box">
-
-<h2>Needs Observations</h2>
-
-<ul>
-"""
-
-if len(needs_observations) == 0:
-
     html += """
-    <p>No targets currently require additional observations.</p>
+    <div class="summary-grid">
+
+    <div class="summary-box">
+
+    <h2>Tonight's Highest Priority Targets</h2>
+
+    <ul>
     """
 
-else:
+    observable_tonight_targets = [
+        t for t in sorted_tonight_targets
+        if (
+            target_states[t].tonight_priority > 0
+            and t not in aavso_unavailable_targets
+        )
+    ]
 
-    for target, info in needs_observations:
+    for target in observable_tonight_targets[:5]:
 
         top_sites = (
             visibility_data[target]
@@ -911,25 +869,13 @@ else:
 
         if best_hours < 1:
 
-            if info == float("inf"):
-
-                html += f"""
-                <li>
-                <b>{target}</b><br>
-                No observations in last 100 days<br>
-                Visibility: Not Observable Tonight
-                </li>
-                """
-
-            else:
-
-                html += f"""
-                <li>
-                <b>{target}</b><br>
-                {info} days since last observation<br>
-                Visibility: Not Observable Tonight
-                </li>
-                """
+            html += f"""
+            <li>
+            <b>{target}</b><br>
+            Priority: {target_states[target].tonight_priority:.1f}<br>
+            Visibility: Not Observable Tonight
+            </li>
+            """
 
             continue
 
@@ -945,275 +891,367 @@ else:
                 "<br>"
             )
 
-        if info == float("inf"):
+        html += f"""
+        <li>
+        <b>{target}</b><br>
+        Priority: {target_states[target].tonight_priority:.1f}<br>
+        Recommended Observatories:<br>
+        {recommendations}
+        </li>
+        """
 
-            html += f"""
-            <li>
-            <b>{target}</b><br>
-            No observations in last 100 days<br>
-            Recommended Observatories:<br>
-            {recommendations}
-            </li>
+    html += """
+    </ul>
+
+    </div>
+
+    <div class="summary-box">
+
+    <h2>Needs Observations</h2>
+
+    <ul>
+    """
+
+    if len(needs_observations) == 0:
+
+        html += """
+        <p>No targets currently require additional observations.</p>
+        """
+
+    else:
+
+        for target, info in needs_observations:
+
+            top_sites = (
+                visibility_data[target]
+                ["rankings"][:3]
+            )
+
+            best_hours = top_sites[0]["hours"]
+
+            if best_hours < 1:
+
+                if info == float("inf"):
+
+                    html += f"""
+                    <li>
+                    <b>{target}</b><br>
+                    No observations in last 100 days<br>
+                    Visibility: Not Observable Tonight
+                    </li>
+                    """
+
+                else:
+
+                    html += f"""
+                    <li>
+                    <b>{target}</b><br>
+                    {info} days since last observation<br>
+                    Visibility: Not Observable Tonight
+                    </li>
+                    """
+
+                continue
+
+            recommendations = ""
+
+            for site_info in top_sites:
+
+                recommendations += (
+                    f"{site_info['site']} "
+                    f"({site_info['hours']:.1f} hr, "
+                    f"{site_info['quality']}, "
+                    f"{site_info['cloud_cover']:.1f}% clouds)"
+                    "<br>"
+                )
+
+            if info == float("inf"):
+
+                html += f"""
+                <li>
+                <b>{target}</b><br>
+                No observations in last 100 days<br>
+                Recommended Observatories:<br>
+                {recommendations}
+                </li>
+                """
+
+            else:
+
+                html += f"""
+                <li>
+                <b>{target}</b><br>
+                {info} days since last observation<br>
+                Recommended Observatories:<br>
+                {recommendations}
+                </li>
+                """
+
+    html += """
+    </ul>
+
+    </div>
+
+    </div>
+    """
+    html += """
+    <div class="grid">
+    """
+
+    for target in sorted_targets:
+
+        filename = target.replace(" ", "_")
+
+        filepath = f"dashboard/plots/{filename}.png"
+
+        score = (
+            target_states[target]
+            .outburst_score
+        )
+
+        priority = (
+            target_states[target]
+            .priority_score
+        )
+
+        age_days = (
+            target_states[target]
+            .days_since_observation
+        )
+
+        site = visibility_data[target]["site"]
+        hours = visibility_data[target]["hours"]
+        altitude = visibility_data[target]["altitude"]
+        best_time = visibility_data[target]["best_time"]
+        observable_tonight = hours >= 1
+        top_sites = (
+            visibility_data[target]
+            ["rankings"][:3]
+        )
+
+        recommendations_html = ""
+
+        for rank, site_info in enumerate(
+            top_sites,
+            start=1
+        ):
+
+            recommendations_html += f"""
+            {rank}. {site_info['site']}<br>
+            &nbsp;&nbsp;&nbsp;
+            {site_info['hours']:.1f} hr,
+            {site_info['quality']}
+            {site_info['cloud_cover']:.1f}% clouds
+            <br>
+            """
+
+        if not observable_tonight:
+
+            visibility_html = (
+                "<b>Visibility:</b> "
+                "Not Observable Tonight"
+            )
+
+        else:
+
+            visibility_html = f"""
+            <b>Recommended Observatories:</b><br>
+            {recommendations_html}
+            <b>Max Altitude:</b> {altitude:.1f}<br>
+            <b>Best Time:</b> {best_time}
+            """
+
+        if target in aavso_unavailable_targets:
+
+            stats_html = f"""
+            <div style="margin-bottom:15px; line-height:1.6;">
+            <b>Priority Score:</b> N/A<br>
+            <b>Status:</b> AAVSO data unavailable.<br>
+            <b>Observation coverage:</b> Unknown.<br>
+
+            {visibility_html}
+
+            </div>
+            """
+
+        elif score is None:
+
+            stats_html = f"""
+            <div style="margin-bottom:15px; line-height:1.6;">
+            <b>Priority Score:</b> {priority:.1f}<br>
+            <b>Status:</b> No AAVSO observations during the last 100 days.<br>
+
+            {visibility_html}
+
+            </div>
             """
 
         else:
 
-            html += f"""
-            <li>
-            <b>{target}</b><br>
-            {info} days since last observation<br>
-            Recommended Observatories:<br>
-            {recommendations}
-            </li>
+            stats_html = f"""
+            <div style="margin-bottom:15px; line-height:1.6;">
+            <b>Priority Score:</b> {priority:.1f}<br>
+            <b>Outburst Score:</b> {score:.2f}<br>
+            <b>Days Since Observation:</b> {age_days}<br>
+
+            {visibility_html}
+
+            </div>
             """
 
-html += """
-</ul>
+        if (
+            target in aavso_failed_targets
+            and target not in aavso_unavailable_targets
+        ):
+            stats_html += """
+            <p style="color:#b45309;">
+            AAVSO update failed. Priority uses cached observations;
+            recent coverage has not been verified.
+            </p>
+            """
 
-</div>
+        if os.path.exists(filepath):
 
-</div>
-"""
-html += """
-<div class="grid">
-"""
+            img_html = f'''
+            <img src="plots/{filename}.png"
+            alt="{target} Lightcurve">
+            '''
 
-for target in sorted_targets:
+        else:
 
-    filename = target.replace(" ", "_")
+            img_html = '''
+            <p>No plot available.</p>
+            '''
 
-    filepath = f"dashboard/plots/{filename}.png"
+        html += f"""
+        <div class="card">
+            <h2>
+            <a href="targets/{filename}.html">
+            {target}
+            </a>
+            </h2>
 
-    score = (
-        target_states[target]
-        .outburst_score
-    )
-    
-    priority = (
-        target_states[target]
-        .priority_score
-    )
+            {stats_html}
 
-    age_days = (
-        target_states[target]
-        .days_since_observation
-    )
-
-    site = visibility_data[target]["site"]
-    hours = visibility_data[target]["hours"]
-    altitude = visibility_data[target]["altitude"]
-    best_time = visibility_data[target]["best_time"]
-    observable_tonight = hours >= 1
-    top_sites = (
-        visibility_data[target]
-        ["rankings"][:3]
-    )
-
-    recommendations_html = ""
-
-    for rank, site_info in enumerate(
-        top_sites,
-        start=1
-    ):
-
-        recommendations_html += f"""
-        {rank}. {site_info['site']}<br>
-        &nbsp;&nbsp;&nbsp;
-        {site_info['hours']:.1f} hr,
-        {site_info['quality']}
-        {site_info['cloud_cover']:.1f}% clouds
-        <br>
-        """    
-
-    if not observable_tonight:
-
-        visibility_html = (
-            "<b>Visibility:</b> "
-            "Not Observable Tonight"
-        )
-
-    else:
-
-        visibility_html = f"""
-        <b>Recommended Observatories:</b><br>
-        {recommendations_html}
-        <b>Max Altitude:</b> {altitude:.1f}<br>
-        <b>Best Time:</b> {best_time}
-        """
-
-    if target in aavso_unavailable_targets:
-
-        stats_html = f"""
-        <div style="margin-bottom:15px; line-height:1.6;">
-        <b>Priority Score:</b> N/A<br>
-        <b>Status:</b> AAVSO data unavailable.<br>
-        <b>Observation coverage:</b> Unknown.<br>
-
-        {visibility_html}
+            {img_html}
 
         </div>
         """
 
-    elif score is None:
-
-        stats_html = f"""
-        <div style="margin-bottom:15px; line-height:1.6;">
-        <b>Priority Score:</b> {priority:.1f}<br>
-        <b>Status:</b> No AAVSO observations during the last 100 days.<br>
-
-        {visibility_html}
-
-        </div>
-        """
-
-    else: 
-
-        stats_html = f"""
-        <div style="margin-bottom:15px; line-height:1.6;">
-        <b>Priority Score:</b> {priority:.1f}<br>
-        <b>Outburst Score:</b> {score:.2f}<br>
-        <b>Days Since Observation:</b> {age_days}<br>
-
-        {visibility_html}
-
-        </div>
-        """
-
-    if (
-        target in aavso_failed_targets
-        and target not in aavso_unavailable_targets
-    ):
-        stats_html += """
-        <p style="color:#b45309;">
-        AAVSO update failed. Priority uses cached observations;
-        recent coverage has not been verified.
-        </p>
-        """
-
-    if os.path.exists(filepath):
-
-        img_html = f'''
-        <img src="plots/{filename}.png"
-        alt="{target} Lightcurve">
-        '''
-
-    else:
-
-        img_html = '''
-        <p>No plot available.</p>
-        '''
-
-    html += f"""
-    <div class="card">
-        <h2>
-        <a href="targets/{filename}.html">
-        {target}
-        </a>
-        </h2>
-
-        {stats_html}
-
-        {img_html}
-
+    html += """
     </div>
+    </body>
+    </html>
     """
 
-html += """
-</div>
-</body>
-</html>
-"""
+    with open(
+        "dashboard/dashboard.html",
+        "w",
+        encoding="utf-8"
+    ) as f:
 
-with open(
-    "dashboard/dashboard.html",
-    "w",
-    encoding="utf-8"
-) as f:
+        f.write(html)
 
-    f.write(html)
+    print("Dashboard created.")
 
-print("Dashboard created.")
+    email_body = ""
 
-email_body = ""
-
-email_body += (
-    "Period Bouncer Monitor\n\n"
-)
-
-email_body += (
-    "Tonight's Highest Priority Targets\n"
-)
-
-email_body += (
-    "----------------------------\n"
-)
-
-for target in observable_tonight_targets[:5]:
-
-    score = (
-        target_states[target].tonight_priority
+    email_body += (
+        "Period Bouncer Monitor\n\n"
     )
 
-    top_sites = (
-        visibility_data[target]
-        ["rankings"][:3]
+    email_body += (
+        "Tonight's Highest Priority Targets\n"
     )
 
-    best_hours = top_sites[0]["hours"]
+    email_body += (
+        "----------------------------\n"
+    )
 
-    if best_hours < 1:
+    for target in observable_tonight_targets[:5]:
+
+        score = (
+            target_states[target].tonight_priority
+        )
+
+        top_sites = (
+            visibility_data[target]
+            ["rankings"][:3]
+        )
+
+        best_hours = top_sites[0]["hours"]
+
+        if best_hours < 1:
+
+            email_body += (
+                f"{target}\n"
+                f"  Priority: {score:.1f}\n"
+                "  Visibility: Not Observable Tonight\n\n"
+            )
+
+            continue
 
         email_body += (
             f"{target}\n"
             f"  Priority: {score:.1f}\n"
-            "  Visibility: Not Observable Tonight\n\n"
+            f"  Recommended Observatories:\n"
         )
 
-        continue
- 
+        for site_info in top_sites:
+
+            email_body += (
+                f"    - "
+                f"{site_info['site']} "
+                f"({site_info['hours']:.1f} hr, "
+                f"{site_info['quality']}, "
+                f"{site_info['cloud_cover']:.1f}% clouds)\n"
+            )
+
+        email_body += "\n"
+
     email_body += (
-        f"{target}\n"
-        f"  Priority: {score:.1f}\n"
-        f"  Recommended Observatories:\n"
+        "\nNeeds Observations\n"
     )
 
-    for site_info in top_sites:
+    email_body += (
+        "------------------\n"
+    )
 
-        email_body += (
-            f"    - "
-            f"{site_info['site']} "
-            f"({site_info['hours']:.1f} hr, "
-            f"{site_info['quality']}, "
-            f"{site_info['cloud_cover']:.1f}% clouds)\n"
+    for target, info in needs_observations:
+
+        top_sites = (
+            visibility_data[target]
+            ["rankings"][:3]
         )
 
-    email_body += "\n"
+        best_hours = top_sites[0]["hours"]
 
-email_body += (
-    "\nNeeds Observations\n"
-)
+        if best_hours < 1:
 
-email_body += (
-    "------------------\n"
-)
+            if info == float("inf"):
 
-for target, info in needs_observations:
+                email_body += (
+                    f"\n{target}\n"
+                    "No observations in last 100 days\n"
+                    "Visibility: Not Observable Tonight\n\n"
+                )
 
-    top_sites = (
-        visibility_data[target]
-        ["rankings"][:3]
-    )
+            else:
 
-    best_hours = top_sites[0]["hours"]
+                email_body += (
+                    f"\n{target}\n"
+                    f"{info} days since last observation\n"
+                    "Visibility: Not Observable Tonight\n\n"
+                )
 
-    if best_hours < 1:
+            continue
 
         if info == float("inf"):
 
             email_body += (
                 f"\n{target}\n"
                 "No observations in last 100 days\n"
-                "Visibility: Not Observable Tonight\n\n"
+                "Recommended Observatories:\n"
             )
 
         else:
@@ -1221,83 +1259,69 @@ for target, info in needs_observations:
             email_body += (
                 f"\n{target}\n"
                 f"{info} days since last observation\n"
-                "Visibility: Not Observable Tonight\n\n"
+                "Recommended Observatories:\n"
             )
 
-        continue
+        for site_info in top_sites:
 
-    if info == float("inf"):
+            email_body += (
+                f"  - "
+                f"{site_info['site']} "
+                f"({site_info['hours']:.1f} hr, "
+                f"{site_info['quality']}, "
+                f"{site_info['cloud_cover']:.1f}% clouds)\n"
+            )
 
-        email_body += (
-            f"\n{target}\n"
-            "No observations in last 100 days\n"
-            "Recommended Observatories:\n"
+        email_body += "\n"
+
+    try:
+
+        # Report AAVSO data availability in the email summary.
+        if aavso_failed_targets:
+
+            email_body += (
+                "\nAAVSO Data Availability Warnings\n"
+                "--------------------------------\n"
+            )
+
+            for target in sorted(aavso_failed_targets):
+
+                if target in aavso_unavailable_targets:
+
+                    email_body += (
+                        f"{target}: DATA UNAVAILABLE\n"
+                        "AAVSO request failed and no cached "
+                        "observations are available.\n"
+                        "Observing priority could not be verified.\n\n"
+                    )
+
+                else:
+
+                    email_body += (
+                        f"{target}: USING CACHED DATA\n"
+                        "AAVSO request failed. Priority was "
+                        "calculated using previously cached observations.\n"
+                        "Recent coverage has not been verified.\n\n"
+                    )
+
+        if getattr(config, "SEND_EMAIL", True):
+            send_summary_email(
+                subject="Period Bouncer Monitor - Daily Summary",
+                body=email_body
+            )
+
+        else:
+            print("Development mode: Email disabled.")
+
+
+    except Exception as e:
+
+        print(
+            f"Email failed: {e}"
         )
 
-    else:
-
-        email_body += (
-            f"\n{target}\n"
-            f"{info} days since last observation\n"
-            "Recommended Observatories:\n"
-        )
-
-    for site_info in top_sites:
-
-        email_body += (
-            f"  - "
-            f"{site_info['site']} "
-            f"({site_info['hours']:.1f} hr, "
-            f"{site_info['quality']}, "
-            f"{site_info['cloud_cover']:.1f}% clouds)\n"
-        )
-
-    email_body += "\n"
-
-try:
-
-    # Report AAVSO data availability in the email summary.
-    if aavso_failed_targets:
-
-        email_body += (
-            "\nAAVSO Data Availability Warnings\n"
-            "--------------------------------\n"
-        )
-
-        for target in sorted(aavso_failed_targets):
-
-            if target in aavso_unavailable_targets:
-
-                email_body += (
-                    f"{target}: DATA UNAVAILABLE\n"
-                    "AAVSO request failed and no cached "
-                    "observations are available.\n"
-                    "Observing priority could not be verified.\n\n"
-                )
-
-            else:
-
-                email_body += (
-                    f"{target}: USING CACHED DATA\n"
-                    "AAVSO request failed. Priority was "
-                    "calculated using previously cached observations.\n"
-                    "Recent coverage has not been verified.\n\n"
-                )
-
-    if getattr(config, "SEND_EMAIL", True):
-        send_summary_email(
-            subject="Period Bouncer Monitor - Daily Summary",
-            body=email_body
-        )
-
-    else:
-        print("Development mode: Email disabled.")
+    print("Finished")
 
 
-except Exception as e:
-
-    print(
-        f"Email failed: {e}"
-    )
-
-print("Finished")
+if __name__ == "__main__":
+    main()
