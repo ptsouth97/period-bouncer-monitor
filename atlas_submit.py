@@ -18,6 +18,7 @@ from atlas_ledger import (
     reserve_submission,
     update_submission,
 )
+from aavso_refresh_status import is_refresh_fresh
 
 
 # Target configuration
@@ -513,6 +514,25 @@ def choose_next_atlas_request(jobs):
             # Only request ATLAS monitoring when
             # AAVSO coverage is overdue.
             if not state.needs_observation:
+                continue
+
+            # Require a recent, successful AAVSO refresh.
+            # The lookback must cover the latest cached
+            # observation with a two-day overlap.
+            required_lookback = max(
+                30,
+                state.days_since_observation + 2
+            )
+
+            if not is_refresh_fresh(
+                target_name,
+                max_age_hours=24,
+                minimum_lookback_days=required_lookback,
+            ):
+                print(
+                    f"{target_name}: AAVSO freshness "
+                    "not verified. ATLAS scheduling blocked."
+                )
                 continue
 
             job, action = select_atlas_job(
