@@ -489,8 +489,8 @@ def make_lightcurve(df, target):
         format="jd"
     ).datetime
 
-    # ATLAS integration is initially limited to LL And.
-    use_atlas = target == "LL And"
+    # Display ATLAS coverage for every monitored target.
+    use_atlas = True
 
     if use_atlas:
         fig, (ax, ax_atlas) = plt.subplots(
@@ -559,7 +559,9 @@ def make_lightcurve(df, target):
         from atlas_test import get_latest_cached_photometry
         from atlas_analyze import load_atlas_photometry
 
-        cached_file = get_latest_cached_photometry()
+        cached_file = get_latest_cached_photometry(
+            target_name=target
+        )
 
         if cached_file is not None:
 
