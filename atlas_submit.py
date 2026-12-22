@@ -12,6 +12,9 @@ import requests
 import config
 import pandas as pd
 
+from pathlib import Path
+from priority import evaluate_target
+
 
 # Target configuration
 TARGET_NAME = "LL And"
@@ -19,6 +22,12 @@ RA = 10.464554
 DEC = 26.622512
 
 LOOKBACK_DAYS = 100
+
+# Targets retained in the monitor but excluded from
+# automated ATLAS outburst-surveillance scheduling.
+OUTBURST_MONITORING_EXCLUSIONS = {
+    "OR And",
+}
 
 # Allow existing jobs to be reused within this tolerance.
 REFRESH_TOLERANCE_DAYS = 1.0
@@ -357,6 +366,122 @@ def show_cached_photometry(target_name=TARGET_NAME):
         )
 
     return cached_file
+
+
+def get_outburst_monitoring_targets():
+    """
+    Return targets eligible for automated
+    ATLAS outburst-surveillance requests.
+    """
+
+    targets_df = pd.read_csv("targets.csv")
+
+    return [
+        name
+        for name in targets_df["name"].dropna().astype(str)
+        if name not in OUTBURST_MONITORING_EXCLUSIONS
+    ]
+
+
+def choose_next_atlas_request(jobs):
+    """
+    Select one target eligible for an ATLAS request.
+
+    Uses existing AAVSO priority scores.
+    Does not submit any requests.
+    """
+
+    targets_df = pd.read_csv("targets.csv")
+
+    candidates = []
+    unavailable = []
+
+    for target_name in get_outburst_monitoring_targets():
+
+        row = targets_df.loc[
+            targets_df["name"] == target_name
+        ].iloc[0]
+
+        cache_name = target_name.replace(" ", "_")
+        cache_file = Path("cache") / f"{cache_name}.csv"
+
+        # Do not invent priorities when AAVSO data
+        # are unavailable.
+        if not cache_file.exists():
+            unavailable.append(target_name)
+            continue
+
+        try:
+            df = pd.read_csv(cache_file)
+
+            if df.empty:
+                unavailable.append(target_name)
+                continue
+
+            state = evaluate_target(
+                df=df,
+                tier=int(row["tier"]),
+                observable_hours=0
+            )
+
+            # Only request ATLAS monitoring when
+            # AAVSO coverage is overdue.
+            if not state.needs_observation:
+                continue
+
+            job, action = select_atlas_job(
+                jobs,
+                target_name=target_name
+            )
+
+            if action not in ("submit", "refresh"):
+                continue
+
+            candidates.append({
+                "target": target_name,
+                "priority": state.priority_score,
+                "action": action,
+                "job_id": job["id"] if job else None,
+            })
+
+        except Exception as exc:
+            print(
+                f"WARNING: Cannot evaluate {target_name}: {exc}"
+            )
+            unavailable.append(target_name)
+
+    candidates.sort(
+        key=lambda item: (
+            -item["priority"],
+            item["target"]
+        )
+    )
+
+    print()
+    print("ATLAS REQUEST SCHEDULER")
+    print("=" * 50)
+
+    print(f"Eligible candidates: {len(candidates)}")
+    print(f"Unavailable AAVSO assessments: {len(unavailable)}")
+
+    if unavailable:
+        print("Targets requiring data review:")
+        print(", ".join(unavailable))
+
+    if not candidates:
+        print("No eligible ATLAS requests.")
+        return None
+
+    selected = candidates[0]
+
+    print()
+    print(f"Selected target: {selected['target']}")
+    print(f"AAVSO priority: {selected['priority']:.1f}")
+    print(f"Required action: {selected['action']}")
+    print(f"Previous job: {selected['job_id']}")
+    print("DRY RUN: No request submitted.")
+
+    return selected
 
 
 def main(target_names=None):
