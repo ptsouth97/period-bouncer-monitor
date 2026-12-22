@@ -14,6 +14,10 @@ import pandas as pd
 
 from pathlib import Path
 from priority import evaluate_target
+from atlas_ledger import (
+    reserve_submission,
+    update_submission,
+)
 
 
 # Target configuration
@@ -245,23 +249,44 @@ def submit_atlas_job(
     target_name=TARGET_NAME
 ):
     """
-    Submit ATLAS forced photometry for a specified target.
+    Submit ATLAS forced photometry for a target.
 
-    Coordinates are retrieved from targets.csv.
+    Every live submission requires a persistent
+    ledger reservation before the HTTP POST.
 
     Returns the created job dictionary on success.
     Does not automatically retry failed submissions.
     """
 
+    # Never reserve or submit during dry runs.
     if DRY_RUN:
         print("DRY RUN: Submission blocked.")
         return None
 
-    # Retrieve target-specific coordinates.
+    # Resolve coordinates before reserving.
     coords = get_target_coordinates(target_name)
 
     ra = coords.ra.deg
     dec = coords.dec.deg
+
+    # Reserve the request before contacting ATLAS.
+    # Ledger errors deliberately propagate, preventing
+    # an unrecorded HTTP submission.
+    reserved = reserve_submission(
+        target_name,
+        mjd_min,
+        mjd_max,
+    )
+
+    if not reserved:
+        print(
+            f"ATLAS submission blocked for {target_name}."
+        )
+        print(
+            "Existing ledger record requires cooldown "
+            "or manual review."
+        )
+        return None
 
     url = f"{BASE_URL}/queue/"
 
@@ -287,15 +312,21 @@ def submit_atlas_job(
             timeout=60,
         )
 
-    except requests.Timeout:
-        print(
-            "ATLAS request timed out. The server may have "
-            "accepted the job. Check the queue before retrying."
-        )
-        return None
-
     except requests.RequestException as exc:
+
+        # The server may have received the request.
+        # Do not automatically retry.
+        update_submission(
+            target_name,
+            "uncertain",
+        )
+
         print(f"ATLAS connection error: {exc}")
+        print(
+            "Submission outcome uncertain. "
+            "Check the ATLAS queue before retrying."
+        )
+
         return None
 
     if response.status_code == 201:
@@ -304,24 +335,78 @@ def submit_atlas_job(
             job = response.json()
 
         except ValueError:
-            print(
-                "ATLAS accepted the request, but its response "
-                "could not be parsed. Check the queue."
+
+            update_submission(
+                target_name,
+                "uncertain",
             )
+
+            print(
+                "ATLAS accepted the request, but its "
+                "response could not be parsed."
+            )
+            print("Manual queue review required.")
+
             return None
+
+        # Require a valid job identifier before
+        # recording a confirmed submission.
+        job_id = (
+            job.get("id")
+            if isinstance(job, dict)
+            else None
+        )
+
+        if (
+            isinstance(job_id, bool)
+            or not isinstance(job_id, int)
+            or job_id <= 0
+        ):
+
+            update_submission(
+                target_name,
+                "uncertain",
+            )
+
+            print(
+                "ATLAS response has no valid job ID."
+            )
+            print("Manual queue review required.")
+
+            return None
+
+        update_submission(
+            target_name,
+            "submitted",
+            job_id=job_id,
+        )
 
         print()
         print("ATLAS job submitted successfully.")
         print(f"Target: {target_name}")
-        print(f"Job ID: {job.get('id')}")
+        print(f"Job ID: {job_id}")
         print(f"Finished: {job.get('finished')}")
         print(f"Result URL: {job.get('result_url')}")
 
         return job
 
     if response.status_code == 429:
-        print("ATLAS rate limit reached. No automatic retry.")
+
+        update_submission(
+            target_name,
+            "failed",
+        )
+
+        print("ATLAS rate limit reached.")
+        print("Automatic retry blocked.")
+
         return None
+
+    # Treat unexpected HTTP responses conservatively.
+    update_submission(
+        target_name,
+        "uncertain",
+    )
 
     print(
         f"ATLAS submission returned HTTP "
@@ -329,11 +414,12 @@ def submit_atlas_job(
     )
 
     print(
-        "Check the ATLAS queue before attempting "
-        "another submission."
+        "Submission requires manual review "
+        "before another attempt."
     )
 
     return None
+
 
 
 def show_cached_photometry(target_name=TARGET_NAME):
