@@ -28,6 +28,12 @@ from priority import (
     evaluate_target,
     observation_threshold
 )
+from contextlib import contextmanager
+
+from aavso_refresh_status import (
+    begin_refresh,
+    finish_refresh,
+)
 
 
 headers = {
@@ -151,6 +157,44 @@ def get_aavso_data(target, days=100):
     return df
 
 
+@contextmanager
+def tracked_aavso_refresh(target, lookback_days):
+    """
+    Track an AAVSO refresh attempt.
+
+    Records pending before retrieval.
+
+    Success must be explicitly confirmed after
+    retrieval and cache handling are complete.
+
+    Otherwise, the attempt is recorded as failed.
+    """
+
+    attempt_id = begin_refresh(
+        target,
+        lookback_days,
+    )
+
+    completed = False
+
+    def mark_success():
+        nonlocal completed
+        completed = True
+
+    try:
+        yield mark_success
+
+    except BaseException:
+        raise
+
+    finally:
+        finish_refresh(
+            target,
+            attempt_id,
+            success=completed,
+        )
+
+
 def update_cached_data(
     target,
     cache_file
@@ -167,38 +211,52 @@ def update_cached_data(
             f"performing full download"
         )
 
-        try:
-            df = get_aavso_data(target)
+        with tracked_aavso_refresh(
+            target,
+            100
+        ) as mark_success:
 
-        except requests.RequestException as exc:
-            aavso_failed_targets.add(target)
-            print(f"WARNING: AAVSO unavailable for {target}")
-            print(f"Reason: {exc}")
-            print("No cached observations available.")
+            try:
+                df = get_aavso_data(target)
 
-            return pd.DataFrame(
-                columns=["jd_dbl", "magnitude"]
-            )
-        if len(df) > 0:
+            except requests.RequestException as exc:
+                aavso_failed_targets.add(target)
 
-            df.to_csv(
-                cache_file,
-                index=False
-            )
+                print(
+                    f"WARNING: AAVSO unavailable for {target}"
+                )
+                print(f"Reason: {exc}")
+                print("No cached observations available.")
 
-        else:
+                return pd.DataFrame(
+                    columns=["jd_dbl", "magnitude"]
+                )
 
-            pd.DataFrame(
-                columns=[
-                    "jd_dbl",
-                    "magnitude"
-                ]
-            ).to_csv(
-                cache_file,
-                index=False
-            )
+            if len(df) > 0:
 
-        return df
+                df.to_csv(
+                    cache_file,
+                    index=False
+                )
+
+            else:
+
+                pd.DataFrame(
+                    columns=[
+                        "jd_dbl",
+                        "magnitude"
+                    ]
+                ).to_csv(
+                    cache_file,
+                    index=False
+                )
+
+            # Confirm success only after the
+            # cache has been written.
+            mark_success()
+
+            return df
+
 
     try:
 
@@ -213,39 +271,51 @@ def update_cached_data(
             f"rebuilding cache"
         )
 
-        try:
-            df = get_aavso_data(target)
+        with tracked_aavso_refresh(
+            target,
+            100
+        ) as mark_success:
 
-        except requests.RequestException as exc:
-            aavso_failed_targets.add(target)
-            print(f"WARNING: AAVSO unavailable for {target}")
-            print(f"Reason: {exc}")
-            print("Existing empty cache preserved.")
+            try:
+                df = get_aavso_data(target)
 
-            return pd.DataFrame(
-                columns=["jd_dbl", "magnitude"]
-            )
+            except requests.RequestException as exc:
+                aavso_failed_targets.add(target)
 
-        if len(df) > 0:
+                print(
+                    f"WARNING: AAVSO unavailable for {target}"
+                )
+                print(f"Reason: {exc}")
+                print("Existing empty cache preserved.")
 
-            df.to_csv(
-                cache_file,
-                index=False
-            )
+                return pd.DataFrame(
+                    columns=["jd_dbl", "magnitude"]
+                )
 
-        else:
+            if len(df) > 0:
 
-            pd.DataFrame(
-                columns=[
-                    "jd_dbl",
-                    "magnitude"
-                ]
-            ).to_csv(
-                cache_file,
-                index=False
-            )
+                df.to_csv(
+                    cache_file,
+                    index=False
+                )
 
-        return df
+            else:
+
+                pd.DataFrame(
+                    columns=[
+                        "jd_dbl",
+                        "magnitude"
+                    ]
+                ).to_csv(
+                    cache_file,
+                    index=False
+                )
+
+            # Confirm success only after
+            # cache handling is complete.
+            mark_success()
+
+            return df
 
     if len(cached_df) == 0:
 
@@ -254,28 +324,40 @@ def update_cached_data(
             f"checking for updates"
         )
 
-        try:
-            new_df = get_aavso_data(
-                target,
-                days=30
-            )
+        with tracked_aavso_refresh(
+            target,
+            30
+        ) as mark_success:
 
-        except requests.RequestException as exc:
-            aavso_failed_targets.add(target)
-            print(f"WARNING: AAVSO unavailable for {target}")
-            print(f"Reason: {exc}")
-            print("Preserving existing empty cache.")
+            try:
+                new_df = get_aavso_data(
+                    target,
+                    days=30
+                )
 
-            return cached_df
+            except requests.RequestException as exc:
+                aavso_failed_targets.add(target)
 
-        if len(new_df) > 0:
+                print(
+                    f"WARNING: AAVSO unavailable for {target}"
+                )
+                print(f"Reason: {exc}")
+                print("Preserving existing empty cache.")
 
-            new_df.to_csv(
-                cache_file,
-                index=False
-            )
+                return cached_df
 
-        return new_df
+            if len(new_df) > 0:
+
+                new_df.to_csv(
+                    cache_file,
+                    index=False
+                )
+
+            # A successful API response with zero
+            # observations is still a valid refresh.
+            mark_success()
+
+            return new_df
 
     latest_jd = (
         cached_df["jd_dbl"]
@@ -325,55 +407,68 @@ def update_cached_data(
         f"{lookback_days} days"
     )
 
-    try:
-        new_df = get_aavso_data(
-            target,
-            days=lookback_days
+    with tracked_aavso_refresh(
+        target,
+        lookback_days
+    ) as mark_success:
+
+        try:
+            new_df = get_aavso_data(
+                target,
+                days=lookback_days
+            )
+
+        except requests.RequestException as exc:
+            aavso_failed_targets.add(target)
+
+            print(
+                f"WARNING: AAVSO update failed for {target}"
+            )
+
+            print(f"Reason: {exc}")
+
+            print(
+                f"{target}: using existing cached observations"
+            )
+
+            return cached_df
+
+        # A successful API response with no new
+        # observations is still a valid refresh.
+        if len(new_df) == 0:
+
+            mark_success()
+
+            return cached_df
+
+        combined_df = pd.concat(
+            [
+                cached_df,
+                new_df
+            ],
+            ignore_index=True
         )
 
-
-    except requests.RequestException as exc:
-        aavso_failed_targets.add(target)
-        print(
-            f"WARNING: AAVSO update failed for {target}"
+        combined_df = (
+            combined_df
+            .drop_duplicates(
+                subset=["jd_dbl"]
+            )
+            .sort_values(
+                "jd_dbl"
+            )
         )
 
-        print(f"Reason: {exc}")
-
-        print(
-            f"{target}: using existing cached observations"
+        combined_df.to_csv(
+            cache_file,
+            index=False
         )
 
-        return cached_df
+        # Confirm success only after the
+        # updated cache has been written.
+        mark_success()
 
-    if len(new_df) == 0:
-
-        return cached_df
-
-    combined_df = pd.concat(
-        [
-            cached_df,
-            new_df
-        ],
-        ignore_index=True
-    )
-
-    combined_df = (
-        combined_df
-        .drop_duplicates(
-            subset=["jd_dbl"]
-        )
-        .sort_values(
-            "jd_dbl"
-        )
-    )
-
-    combined_df.to_csv(
-        cache_file,
-        index=False
-    )
-
-    return combined_df
+        return combined_df
 
 
 def make_lightcurve(df, target):
