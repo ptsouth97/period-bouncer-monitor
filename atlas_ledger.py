@@ -20,6 +20,9 @@ from pathlib import Path
 LEDGER_FILE = Path("data/atlas_submission_ledger.json")
 COOLDOWN_HOURS = 24
 
+# Maximum frequency of submissions across all targets.
+GLOBAL_COOLDOWN_HOURS = 24
+
 
 @contextmanager
 def locked_ledger(path):
@@ -209,7 +212,62 @@ def reserve_submission(
     with locked_ledger(path):
 
         records = read_ledger(path)
+
+        # Enforce a global submission limit across
+        # every target in the ledger.
+        #
+        # This check occurs while holding the same
+        # exclusive lock used for reservations.
+
+        for other_target, record in records.items():
+
+            status = record["status"]
+
+            # Unresolved submissions block all new
+            # requests until manually reconciled.
+            if status in ("pending", "uncertain"):
+
+                print(
+                    "Global ATLAS submission blocked."
+                )
+
+                print(
+                    f"Unresolved submission: {other_target}"
+                )
+
+                return False
+
+            submitted = datetime.fromisoformat(
+                record["timestamp"].replace(
+                    "Z", "+00:00"
+                )
+            )
+
+            age_hours = (
+                now - submitted
+            ).total_seconds() / 3600.0
+
+            # Every recent submission attempt counts
+            # toward the global 24-hour limit.
+            if age_hours < GLOBAL_COOLDOWN_HOURS:
+
+                print(
+                    "Global ATLAS submission cooldown active."
+                )
+
+                print(
+                    f"Most recent attempt: {other_target}"
+                )
+
+                print(
+                    f"Attempt age: {age_hours:.2f} hours"
+                )
+
+                return False
+
+        # Existing per-target safeguards remain active.
         previous = records.get(target)
+
 
         if previous:
 
