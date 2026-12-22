@@ -570,6 +570,59 @@ def choose_next_atlas_request(jobs):
     return selected
 
 
+def run_scheduled_atlas_request(
+    jobs,
+    mjd_min,
+    mjd_max,
+    allow_live=False,
+):
+    """
+    Execute one ATLAS scheduler decision.
+
+    Selects at most one target.
+
+    Live submission requires BOTH:
+      DRY_RUN = False
+      allow_live = True
+
+    Does not modify AAVSO priorities.
+    """
+
+    selected = choose_next_atlas_request(jobs)
+
+    if selected is None:
+        print("No ATLAS request selected.")
+        return None
+
+    target_name = selected["target"]
+
+    print()
+    print("ATLAS SCHEDULED REQUEST")
+    print("=" * 50)
+    print(f"Target: {target_name}")
+    print(f"Priority: {selected['priority']}")
+    print(f"Action: {selected['action']}")
+
+    # Two independent submission safeguards.
+    if DRY_RUN or not allow_live:
+
+        print()
+        print("Scheduled submission disabled.")
+        print("No ATLAS request submitted.")
+
+        return selected
+
+    # The submission function performs its own
+    # persistent ledger reservation and checks.
+    result = submit_atlas_job(
+        mjd_min,
+        mjd_max,
+        target_name=target_name,
+    )
+
+    return result
+
+
 def main(target_names=None):
     """
     Process ATLAS jobs for multiple targets.
