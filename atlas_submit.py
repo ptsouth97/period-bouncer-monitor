@@ -933,7 +933,8 @@ def main(target_names=None):
         for target_name in target_names:
             show_cached_photometry(target_name)
 
-        return
+        return "degraded"
+
 
     print(f"Existing ATLAS jobs retrieved: {len(jobs)}")
     print()
@@ -1082,6 +1083,14 @@ def main(target_names=None):
     print()
     print("No new ATLAS jobs were submitted.")
     print("AAVSO priorities remain unchanged.")
+
+    if any(
+        action == "error"
+        for action in results.values()
+    ):
+        return "partial"
+
+    return "success"
 
 
 if __name__ == "__main__":

@@ -31,7 +31,29 @@ def main():
     print("STEP 1: ATLAS PHOTOMETRY SYNCHRONIZATION")
     print("=" * 60)
 
-    atlas_submit.main()
+    atlas_status = atlas_submit.main()
+
+    if atlas_status not in (
+        "success",
+        "degraded",
+        "partial"
+    ):
+        raise RuntimeError(
+            "ATLAS synchronization returned "
+            "an invalid status."
+        )
+
+    if atlas_status == "degraded":
+        print(
+            "WARNING: ATLAS synchronization degraded. "
+            "Using available cached photometry."
+        )
+
+    elif atlas_status == "partial":
+        print(
+            "WARNING: Some ATLAS targets "
+            "could not be synchronized."
+        )
 
     print()
     print("STEP 2: AAVSO REFRESH AND DASHBOARD UPDATE")
@@ -50,11 +72,25 @@ def main():
             "ATLAS scheduler evaluation failed. "
             "Integrated workflow incomplete."
         )
-    print()
-    print("INTEGRATED WORKFLOW COMPLETE")
-    print("=" * 60)
-    print("No ATLAS submissions requested.")
 
+    print()
+    print("INTEGRATED WORKFLOW SUMMARY")
+    print("=" * 60)
+
+    print(f"ATLAS synchronization: {atlas_status}")
+    print("Dashboard update: completed")
+    print("ATLAS scheduler: completed")
+
+    if atlas_status == "success":
+        print("Overall status: SUCCESS")
+    else:
+        print("Overall status: DEGRADED")
+        print(
+            "WARNING: Some ATLAS synchronization "
+            "operations were unsuccessful."
+        )
+
+    print("No ATLAS submissions requested.")
 
 if __name__ == "__main__":
     main()
