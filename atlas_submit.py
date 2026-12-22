@@ -21,6 +21,7 @@ from atlas_ledger import (
 from aavso_refresh_status import is_refresh_fresh
 import math
 from astropy.time import Time
+from atlas_visibility import atlas_seasonally_eligible
 
 
 # Target configuration
@@ -316,6 +317,44 @@ def verify_aavso_submission_freshness(target_name):
 
         return False
 
+def verify_atlas_seasonal_eligibility(target_name):
+    """
+    Verify that a target is seasonally observable
+    from at least one ATLAS site.
+
+    Requires at least one hour of astronomical
+    darkness with target altitude >= 30 degrees.
+
+    Returns False if visibility cannot be verified.
+    """
+
+    try:
+        coords = get_target_coordinates(target_name)
+
+        eligible, hours = atlas_seasonally_eligible(
+            coords
+        )
+
+    except Exception as exc:
+
+        print(
+            f"{target_name}: ATLAS seasonal visibility "
+            f"calculation failed: {exc}"
+        )
+
+        return False
+
+    if not eligible:
+
+        print(
+            f"{target_name}: seasonally unsuitable "
+            "for ATLAS monitoring."
+        )
+
+        return False
+
+    return True
+
 
 def submit_atlas_job(
     mjd_min,
@@ -347,6 +386,20 @@ def submit_atlas_job(
         )
         print(
             "AAVSO coverage freshness is not verified."
+        )
+        return None
+
+    # Final seasonal visibility verification.
+    # This prevents direct submissions from
+    # bypassing the scheduler's visibility check.
+    if not verify_atlas_seasonal_eligibility(
+        target_name
+    ):
+        print(
+            f"ATLAS submission blocked for {target_name}."
+        )
+        print(
+            "Target is seasonally unsuitable."
         )
         return None
 
@@ -619,6 +672,13 @@ def choose_next_atlas_request(jobs):
                     f"{target_name}: AAVSO freshness "
                     "not verified. ATLAS scheduling blocked."
                 )
+                continue
+
+            # Exclude targets that are currently
+            # seasonally unsuitable for ATLAS.
+            if not verify_atlas_seasonal_eligibility(
+                target_name
+            ):
                 continue
 
             job, action = select_atlas_job(
