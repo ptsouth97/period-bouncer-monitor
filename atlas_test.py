@@ -1,11 +1,26 @@
+"""
+Reusable ATLAS forced-photometry downloader.
+
+Supports any target listed in targets.csv.
+
+Downloads completed ATLAS jobs and maintains
+target-specific cached photometry.
+
+Does not submit new ATLAS jobs.
+"""
+
+import argparse
+import re
 from pathlib import Path
 
+import pandas as pd
 import requests
+
+from astropy.coordinates import SkyCoord
+import astropy.units as u
+
 import config
 
-
-# Existing LL And test job
-JOB_ID = 5545635
 
 BASE_URL = config.ATLAS_API_URL.rstrip("/")
 
@@ -13,13 +28,51 @@ HEADERS = {
     "Authorization": f"Token {config.ATLAS_API_TOKEN}"
 }
 
-# Development-only output directory
 OUTPUT_DIR = Path("data/atlas")
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+COORDINATE_TOLERANCE_ARCSEC = 2.0
+
+
+def target_filename(target_name):
+    """Convert a target name into a safe filename prefix."""
+
+    return re.sub(
+        r"[^A-Za-z0-9_-]+",
+        "_",
+        target_name.strip()
+    ).strip("_")
+
+
+def get_target_coordinates(target_name):
+    """Retrieve target coordinates from targets.csv."""
+
+    targets = pd.read_csv("targets.csv")
+
+    matching = targets[
+        targets["name"] == target_name
+    ]
+
+    if matching.empty:
+        raise ValueError(
+            f"Target not found in targets.csv: {target_name}"
+        )
+
+    target = matching.iloc[0]
+
+    coords = SkyCoord(
+        ra=str(target["ra"]),
+        dec=str(target["dec"]),
+        unit=(u.hourangle, u.deg),
+        frame="icrs"
+    )
+
+    return coords
 
 
 def valid_atlas_file(path):
-    """Check whether a cached ATLAS photometry file is usable."""
+    """Perform basic validation of an ATLAS photometry file."""
+
+    path = Path(path)
 
     if not path.is_file():
         return False
@@ -29,6 +82,7 @@ def valid_atlas_file(path):
 
     try:
         with path.open("r", encoding="utf-8") as file:
+
             header = file.readline().strip()
             first_data_line = file.readline().strip()
 
@@ -53,12 +107,16 @@ def valid_atlas_file(path):
 
 def get_latest_cached_photometry(target_name="LL_And"):
     """
-    Return the newest valid cached ATLAS photometry file.
+    Return the highest-job-ID valid cached file
+    for the specified target.
 
-    Files are selected by ATLAS job ID.
+    The default preserves compatibility with
+    existing LL And development scripts.
     """
 
-    pattern = f"{target_name}_ATLAS_*.txt"
+    prefix = target_filename(target_name)
+
+    pattern = f"{prefix}_ATLAS_*.txt"
 
     cached_files = []
 
@@ -68,7 +126,9 @@ def get_latest_cached_photometry(target_name="LL_And"):
             continue
 
         try:
-            job_id = int(path.stem.rsplit("_", 1)[-1])
+            job_id = int(
+                path.stem.rsplit("_", 1)[-1]
+            )
         except ValueError:
             continue
 
@@ -77,82 +137,190 @@ def get_latest_cached_photometry(target_name="LL_And"):
     if not cached_files:
         return None
 
-    cached_files.sort(reverse=True)
+    cached_files.sort(
+        key=lambda item: item[0],
+        reverse=True
+    )
 
     return cached_files[0][1]
 
 
-def download_atlas_job(job_id):
+def download_atlas_job(job_id, target_name="LL And"):
     """
-    Download completed ATLAS photometry.
+    Download a completed ATLAS job.
 
-    Uses job-specific filenames and reuses valid cached files.
+    Verifies target coordinates before saving.
+
+    Existing valid cached files are reused.
+
+    The default target preserves compatibility
+    with the existing atlas_submit.py.
     """
 
-    output_file = OUTPUT_DIR / f"LL_And_ATLAS_{job_id}.txt"
+    job_id = int(job_id)
 
-    # Check the local cache before contacting ATLAS.
+    prefix = target_filename(target_name)
+
+    OUTPUT_DIR.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    output_file = (
+        OUTPUT_DIR /
+        f"{prefix}_ATLAS_{job_id}.txt"
+    )
+
+    # Reuse existing cached photometry.
     if valid_atlas_file(output_file):
-        print(f"Using cached ATLAS photometry: {output_file}")
+
+        print(
+            f"Using cached ATLAS photometry: "
+            f"{output_file}"
+        )
+
         return output_file
 
+    # Retrieve ATLAS job information.
     job_url = f"{BASE_URL}/queue/{job_id}/"
 
     response = requests.get(
         job_url,
         headers=HEADERS,
         params={"format": "json"},
-        timeout=30,
+        timeout=30
     )
 
     response.raise_for_status()
+
     job = response.json()
 
+    # Verify the requested target.
+    target_coords = get_target_coordinates(
+        target_name
+    )
+
+    job_coords = SkyCoord(
+        ra=float(job["ra"]) * u.deg,
+        dec=float(job["dec"]) * u.deg,
+        frame="icrs"
+    )
+
+    separation = target_coords.separation(
+        job_coords
+    ).arcsec
+
+    if separation > COORDINATE_TOLERANCE_ARCSEC:
+
+        raise ValueError(
+            f"ATLAS job {job_id} does not match "
+            f"{target_name}. "
+            f"Separation: {separation:.2f} arcsec."
+        )
+
+    print(f"Target: {target_name}")
+    print(f"ATLAS job: {job_id}")
+    print(f"Coordinate separation: {separation:.2f} arcsec")
+
+    # Check processing status.
     if job.get("error_msg"):
-        print(f"ATLAS job failed: {job['error_msg']}")
+
+        print(
+            f"ATLAS job failed: "
+            f"{job['error_msg']}"
+        )
+
         return None
 
     if not job.get("finished"):
-        print(f"ATLAS job {job_id} is not finished.")
+
+        print(
+            f"ATLAS job {job_id} is still processing."
+        )
+
         return None
 
     result_url = job.get("result_url")
 
     if not result_url:
-        print("Job finished but no result URL is available.")
+
+        print(
+            "ATLAS job completed but no result "
+            "URL is available."
+        )
+
         return None
 
+    # Download photometry.
     print(f"Downloading ATLAS job {job_id}...")
 
     response = requests.get(
         result_url,
         headers=HEADERS,
-        timeout=120,
+        timeout=120
     )
 
     response.raise_for_status()
 
-    # Write to a temporary file first.
     temporary_file = output_file.with_suffix(".tmp")
 
     try:
-        temporary_file.write_bytes(response.content)
+
+        temporary_file.write_bytes(
+            response.content
+        )
 
         if not valid_atlas_file(temporary_file):
-            print("Downloaded ATLAS file failed validation.")
-            return None
 
-        # Replace the destination only after validation.
-        temporary_file.replace(output_file)
+            raise RuntimeError(
+                "Downloaded ATLAS photometry "
+                "failed validation."
+            )
+
+        temporary_file.replace(
+            output_file
+        )
 
     finally:
-        temporary_file.unlink(missing_ok=True)
+
+        temporary_file.unlink(
+            missing_ok=True
+        )
 
     print(f"Download complete: {output_file}")
-    print(f"File size: {output_file.stat().st_size:,} bytes")
+
+    print(
+        f"File size: "
+        f"{output_file.stat().st_size:,} bytes"
+    )
 
     return output_file
 
 
+def main():
+
+    parser = argparse.ArgumentParser(
+        description="Download ATLAS photometry for a target."
+    )
+
+    parser.add_argument(
+        "target",
+        help="Target name as listed in targets.csv"
+    )
+
+    parser.add_argument(
+        "job_id",
+        type=int,
+        help="Existing ATLAS forced-photometry job ID"
+    )
+
+    args = parser.parse_args()
+
+    download_atlas_job(
+        job_id=args.job_id,
+        target_name=args.target
+    )
+
+
 if __name__ == "__main__":
-    download_atlas_job(JOB_ID)
+    main()
