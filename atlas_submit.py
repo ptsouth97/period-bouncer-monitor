@@ -1028,22 +1028,6 @@ def main(target_names=None):
 
                 print("Existing ATLAS job is reusable.")
 
-                if (
-                    classify_atlas_job(selected_job)
-                    == "completed"
-                ):
-
-                    output_file = download_atlas_job(
-                        selected_job["id"],
-                        target_name=target_name
-                    )
-
-                    if output_file is not None:
-                        print(
-                            f"Photometry available: "
-                            f"{output_file}"
-                        )
-
             elif action == "refresh":
 
                 print(
@@ -1051,27 +1035,11 @@ def main(target_names=None):
                     "the refresh interval."
                 )
 
-                if (
-                    selected_job is not None
-                    and classify_atlas_job(selected_job)
-                    == "completed"
-                ):
-
-                    output_file = download_atlas_job(
-                        selected_job["id"],
-                        target_name=target_name
-                    )
-
-                    if output_file is not None:
-                        print(
-                            f"Photometry available: "
-                            f"{output_file}"
-                        )
-
                 print(
                     "DRY RUN: A new ATLAS request "
                     "would be submitted."
                 )
+
 
             elif action == "submit":
 
