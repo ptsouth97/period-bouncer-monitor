@@ -178,7 +178,11 @@ def get_aavso_data(target, days=100):
 
 
 @contextmanager
-def tracked_aavso_refresh(target, lookback_days):
+def tracked_aavso_refresh(
+    target,
+    lookback_days,
+    status_path=None,
+):
     """
     Track an AAVSO refresh attempt.
 
@@ -188,12 +192,23 @@ def tracked_aavso_refresh(target, lookback_days):
     retrieval and cache handling are complete.
 
     Otherwise, the attempt is recorded as failed.
+
+    An optional status_path allows routine
+    monitoring and ATLAS verification to use
+    independent persistent status files.
     """
 
-    attempt_id = begin_refresh(
-        target,
-        lookback_days,
-    )
+    if status_path is None:
+        attempt_id = begin_refresh(
+            target,
+            lookback_days,
+        )
+    else:
+        attempt_id = begin_refresh(
+            target,
+            lookback_days,
+            path=status_path,
+        )
 
     completed = False
 
@@ -208,11 +223,19 @@ def tracked_aavso_refresh(target, lookback_days):
         raise
 
     finally:
-        finish_refresh(
-            target,
-            attempt_id,
-            success=completed,
-        )
+        if status_path is None:
+            finish_refresh(
+                target,
+                attempt_id,
+                success=completed,
+            )
+        else:
+            finish_refresh(
+                target,
+                attempt_id,
+                success=completed,
+                path=status_path,
+            )
 
 
 def valid_aavso_observation_ids(df):

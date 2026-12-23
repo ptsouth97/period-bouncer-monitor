@@ -16,6 +16,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 STATUS_FILE = Path("data/aavso_refresh_status.json")
+
+ROUTINE_STATUS_FILE = Path(
+    "data/aavso_routine_refresh_status.json"
+)
+
 FRESHNESS_HOURS = 24
 _STATUSES = {"pending", "success", "failed"}
 
