@@ -660,7 +660,10 @@ def get_outburst_monitoring_targets():
     ]
 
 
-def choose_next_atlas_request(jobs):
+def choose_next_atlas_request(
+    jobs,
+    require_verified_aavso=True,
+):
     """
     Select one target eligible for an ATLAS request.
 
@@ -714,10 +717,13 @@ def choose_next_atlas_request(jobs):
                 state.days_since_observation + 2
             )
 
-            if not is_refresh_fresh(
-                target_name,
-                max_age_hours=24,
-                minimum_lookback_days=required_lookback,
+            if (
+                require_verified_aavso
+                and not is_refresh_fresh(
+                    target_name,
+                    max_age_hours=24,
+                    minimum_lookback_days=required_lookback,
+                )
             ):
                 print(
                     f"{target_name}: AAVSO freshness "
