@@ -215,6 +215,45 @@ def tracked_aavso_refresh(target, lookback_days):
         )
 
 
+def valid_aavso_observation_ids(df):
+    """
+    Validate AAVSO observation IDs.
+
+    Empty API responses are valid.
+
+    Nonempty responses require unique,
+    positive integer observation IDs.
+    """
+
+    if not isinstance(df, pd.DataFrame):
+        return False
+
+    if df.empty:
+        return True
+
+    if "id" not in df.columns:
+        return False
+
+    ids = pd.to_numeric(
+        df["id"],
+        errors="coerce"
+    )
+
+    if not ids.notna().all():
+        return False
+
+    if not (ids > 0).all():
+        return False
+
+    if not (ids % 1 == 0).all():
+        return False
+
+    if ids.duplicated().any():
+        return False
+
+    return True
+
+
 def update_cached_data(
     target,
     cache_file
@@ -247,6 +286,24 @@ def update_cached_data(
                 )
                 print(f"Reason: {exc}")
                 print("No cached observations available.")
+
+                return pd.DataFrame(
+                    columns=["jd_dbl", "magnitude"]
+                )
+
+            if not valid_aavso_observation_ids(df):
+
+                aavso_failed_targets.add(target)
+
+                print(
+                    f"WARNING: Invalid AAVSO observation "
+                    f"IDs for {target}."
+                )
+
+                print(
+                    "No cache created. "
+                    "Downloaded observations rejected."
+                )
 
                 return pd.DataFrame(
                     columns=["jd_dbl", "magnitude"]
@@ -312,6 +369,24 @@ def update_cached_data(
                     columns=["jd_dbl", "magnitude"]
                 )
 
+            if not valid_aavso_observation_ids(df):
+
+                aavso_failed_targets.add(target)
+
+                print(
+                    f"WARNING: Invalid AAVSO observation "
+                    f"IDs for {target}."
+                )
+
+                print(
+                    "Existing empty cache preserved. "
+                    "Downloaded observations rejected."
+                )
+
+                return pd.DataFrame(
+                    columns=["jd_dbl", "magnitude"]
+                )
+
             if len(df) > 0:
 
                 df.to_csv(
@@ -363,6 +438,22 @@ def update_cached_data(
                 )
                 print(f"Reason: {exc}")
                 print("Preserving existing empty cache.")
+
+                return cached_df
+
+            if not valid_aavso_observation_ids(new_df):
+
+                aavso_failed_targets.add(target)
+
+                print(
+                    f"WARNING: Invalid AAVSO observation "
+                    f"IDs for {target}."
+                )
+
+                print(
+                    "Existing empty cache preserved. "
+                    "Downloaded observations rejected."
+                )
 
                 return cached_df
 
@@ -469,10 +560,34 @@ def update_cached_data(
             ignore_index=True
         )
 
+        # Validate cached and downloaded observations
+        # separately. Overlapping IDs are expected.
+        valid_ids = (
+            valid_aavso_observation_ids(cached_df)
+            and valid_aavso_observation_ids(new_df)
+        )
+
+        if not valid_ids:
+
+            aavso_failed_targets.add(target)
+
+            print(
+                f"WARNING: Invalid AAVSO observation "
+                f"IDs for {target}."
+            )
+
+            print(
+                "Existing cached observations preserved."
+            )
+
+            return cached_df
+
+
         combined_df = (
             combined_df
             .drop_duplicates(
-                subset=["jd_dbl"]
+                subset=["id"],
+                keep="last"
             )
             .sort_values(
                 "jd_dbl"
