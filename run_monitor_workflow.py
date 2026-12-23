@@ -61,6 +61,20 @@ def main():
 
     update_dashboard.main()
 
+    aavso_failed_targets = set(
+        update_dashboard.aavso_failed_targets
+    )
+
+    if aavso_failed_targets:
+        print()
+        print(
+            "WARNING: AAVSO refresh failed for "
+            f"{len(aavso_failed_targets)} targets."
+        )
+
+        for target in sorted(aavso_failed_targets):
+            print(f"  - {target}")
+
     print()
     print("STEP 3: ATLAS SCHEDULER EVALUATION")
     print("=" * 60)
@@ -81,14 +95,31 @@ def main():
     print("Dashboard update: completed")
     print("ATLAS scheduler: completed")
 
-    if atlas_status == "success":
+    print(
+        f"AAVSO refresh failures: "
+        f"{len(aavso_failed_targets)}"
+    )
+
+    if (
+        atlas_status == "success"
+        and not aavso_failed_targets
+    ):
         print("Overall status: SUCCESS")
     else:
         print("Overall status: DEGRADED")
-        print(
-            "WARNING: Some ATLAS synchronization "
-            "operations were unsuccessful."
-        )
+
+        if atlas_status != "success":
+            print(
+                "WARNING: Some ATLAS synchronization "
+                "operations were unsuccessful."
+            )
+
+        if aavso_failed_targets:
+            print(
+                "WARNING: Some AAVSO refreshes failed. "
+                "Existing cached observations were "
+                "preserved where available."
+            )
 
     print("No ATLAS submissions requested.")
 

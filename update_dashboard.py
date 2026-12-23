@@ -60,12 +60,24 @@ targets = targets_df["name"].tolist()
 # Targets whose AAVSO updates failed during this run.
 aavso_failed_targets = set()
 
+# Run-wide AAVSO rate-limit circuit breaker.
+# Once activated, further AAVSO requests are blocked
+# until the next dashboard execution.
+aavso_rate_limit_blocked = False
+
 
 def get_aavso_data(target, days=100):
     """
     Download AAVSO photometry for the last 'days' days.
     Returns a pandas DataFrame.
     """
+    global aavso_rate_limit_blocked
+
+    if aavso_rate_limit_blocked:
+        raise requests.HTTPError(
+            f"AAVSO requests blocked for {target}: "
+            "rate-limit circuit breaker active."
+        )
 
     end_date = datetime.now(timezone.utc).date()
     start_date = end_date - timedelta(days=days)
@@ -101,6 +113,14 @@ def get_aavso_data(target, days=100):
             retry_count += 1
 
             if retry_count >= max_retries:
+
+                aavso_rate_limit_blocked = True
+
+                print(
+                    "WARNING: AAVSO rate-limit "
+                    "circuit breaker activated."
+                )
+
                 raise requests.HTTPError(
                     f"AAVSO rate limit exceeded for {target} "
                     f"after {max_retries} attempts.",
@@ -680,6 +700,12 @@ def make_lightcurve(df, target):
 
 def main():
 
+    global aavso_rate_limit_blocked
+
+    # Reset run-specific AAVSO state.
+    # Persistent freshness records are unchanged.
+    aavso_rate_limit_blocked = False
+    aavso_failed_targets.clear()
 
     weather_data = {}
 
