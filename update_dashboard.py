@@ -5,6 +5,7 @@ import os
 from datetime import datetime, timezone, timedelta
 from astropy.time import Time
 import time
+import math
 from datetime import datetime
 import config
 from config import (
@@ -297,12 +298,64 @@ def valid_aavso_observation_ids(df):
 
 def update_cached_data(
     target,
-    cache_file
+    cache_file,
+    verify_for_atlas=False,
 ):
+    """
+    Retrieve and update cached AAVSO photometry.
+
+    Routine mode:
+      - Uses short lookback intervals.
+      - Records routine refresh status.
+
+    ATLAS verification mode:
+      - Requires broader historical coverage.
+      - Records ATLAS verification status.
+      - Must not skip retrieval merely because
+        cached observations are dated today.
+
+    Both modes preserve existing cached data
+    when retrieval or validation fails.
+    """
 
     print(
         f"Using cache file: {cache_file}"
     )
+
+    if verify_for_atlas:
+
+        if not os.path.exists(cache_file):
+            raise ValueError(
+                f"{target}: ATLAS verification requires "
+                "an existing AAVSO cache."
+            )
+
+        try:
+            verification_df = pd.read_csv(
+                cache_file
+            )
+
+        except (
+            OSError,
+            pd.errors.EmptyDataError,
+        ) as exc:
+            raise ValueError(
+                f"{target}: AAVSO cache cannot "
+                "be verified."
+            ) from exc
+
+        if verification_df.empty:
+            raise ValueError(
+                f"{target}: AAVSO cache is empty."
+            )
+
+        if not valid_aavso_observation_ids(
+            verification_df
+        ):
+            raise ValueError(
+                f"{target}: Invalid cached "
+                "AAVSO observation IDs."
+            )
 
     if not os.path.exists(cache_file):
 
@@ -531,7 +584,10 @@ def update_cached_data(
         ).date()
     )
 
-    if latest_date >= end_date:
+    if (
+        latest_date >= end_date
+        and not verify_for_atlas
+    ):
 
         print(
             f"{target}: cache up to date"
@@ -539,12 +595,21 @@ def update_cached_data(
 
         return cached_df
 
-    # Routine monitoring retrieves only the
-    # preceding two calendar days.
-    #
-    # Historical AAVSO verification for ATLAS
-    # scheduling is handled separately.
-    lookback_days = 2
+    if verify_for_atlas:
+
+        age_days = (
+            Time.now().jd - latest_jd
+        )
+
+        lookback_days = max(
+            30,
+            math.ceil(max(0, age_days)) + 2
+        )
+
+    else:
+
+        # Routine monitoring uses two days.
+        lookback_days = 2
 
     print(
         f"{target}: checking for updates"
@@ -555,7 +620,12 @@ def update_cached_data(
         f"{lookback_days} days"
     )
 
-    with tracked_routine_aavso_refresh(
+    if verify_for_atlas:
+        refresh_tracker = tracked_aavso_refresh
+    else:
+        refresh_tracker = tracked_routine_aavso_refresh
+
+    with refresh_tracker(
         target,
         lookback_days
     ) as mark_success:
