@@ -191,3 +191,65 @@ def is_refresh_fresh(
         return 0 <= age_hours <= max_age_hours
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return False
+
+
+def is_atlas_coverage_fresh(
+    target,
+    max_age_hours=FRESHNESS_HOURS,
+    minimum_lookback_days=30,
+    verification_path=STATUS_FILE,
+    routine_path=ROUTINE_STATUS_FILE,
+):
+    """
+    Verify AAVSO coverage for ATLAS scheduling.
+
+    Requires successful historical verification.
+
+    A newer failed or pending routine refresh
+    invalidates the earlier verification.
+
+    Missing routine records are permitted for
+    backward compatibility.
+    """
+
+    if not is_refresh_fresh(
+        target,
+        path=verification_path,
+        max_age_hours=max_age_hours,
+        minimum_lookback_days=minimum_lookback_days,
+    ):
+        return False
+
+    try:
+        verification = read_status(
+            verification_path
+        )[target]
+
+        routine = read_status(
+            routine_path
+        ).get(target)
+
+        if routine is None:
+            return True
+
+        if routine["status"] == "success":
+            return True
+
+        verification_time = _parse_time(
+            verification["completed_at"]
+        )
+
+        routine_time = _parse_time(
+            routine["started_at"]
+        )
+
+        return routine_time <= verification_time
+
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        json.JSONDecodeError,
+    ):
+        return False

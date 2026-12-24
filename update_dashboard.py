@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from aavso_refresh_status import (
     begin_refresh,
     finish_refresh,
+    ROUTINE_STATUS_FILE,
 )
 
 
@@ -238,6 +239,23 @@ def tracked_aavso_refresh(
             )
 
 
+
+def tracked_routine_aavso_refresh(
+    target,
+    lookback_days,
+):
+    """
+    Track routine AAVSO synchronization separately
+    from ATLAS pre-submission verification.
+    """
+
+    return tracked_aavso_refresh(
+        target,
+        lookback_days,
+        status_path=ROUTINE_STATUS_FILE,
+    )
+
+
 def valid_aavso_observation_ids(df):
     """
     Validate AAVSO observation IDs.
@@ -293,7 +311,7 @@ def update_cached_data(
             f"performing full download"
         )
 
-        with tracked_aavso_refresh(
+        with tracked_routine_aavso_refresh(
             target,
             100
         ) as mark_success:
@@ -371,7 +389,7 @@ def update_cached_data(
             f"rebuilding cache"
         )
 
-        with tracked_aavso_refresh(
+        with tracked_routine_aavso_refresh(
             target,
             100
         ) as mark_success:
@@ -442,7 +460,7 @@ def update_cached_data(
             f"checking for updates"
         )
 
-        with tracked_aavso_refresh(
+        with tracked_routine_aavso_refresh(
             target,
             30
         ) as mark_success:
@@ -521,16 +539,12 @@ def update_cached_data(
 
         return cached_df
 
-    # Request enough history to overlap the
-    # latest cached observation.
-    cache_age_days = (
-        end_date - latest_date
-    ).days
-
-    lookback_days = max(
-        30,
-        cache_age_days + 2
-    )
+    # Routine monitoring retrieves only the
+    # preceding two calendar days.
+    #
+    # Historical AAVSO verification for ATLAS
+    # scheduling is handled separately.
+    lookback_days = 2
 
     print(
         f"{target}: checking for updates"
@@ -541,7 +555,7 @@ def update_cached_data(
         f"{lookback_days} days"
     )
 
-    with tracked_aavso_refresh(
+    with tracked_routine_aavso_refresh(
         target,
         lookback_days
     ) as mark_success:

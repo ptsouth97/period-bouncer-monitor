@@ -18,7 +18,7 @@ from atlas_ledger import (
     reserve_submission,
     update_submission,
 )
-from aavso_refresh_status import is_refresh_fresh
+from aavso_refresh_status import is_atlas_coverage_fresh
 import math
 from astropy.time import Time
 from atlas_visibility import atlas_seasonally_eligible
@@ -348,7 +348,7 @@ def verify_aavso_submission_freshness(target_name):
             math.ceil(max(0, age_days)) + 2
         )
 
-        return is_refresh_fresh(
+        return is_atlas_coverage_fresh(
             target_name,
             max_age_hours=24,
             minimum_lookback_days=required_lookback,
@@ -719,7 +719,7 @@ def choose_next_atlas_request(
 
             if (
                 require_verified_aavso
-                and not is_refresh_fresh(
+                and not is_atlas_coverage_fresh(
                     target_name,
                     max_age_hours=24,
                     minimum_lookback_days=required_lookback,
