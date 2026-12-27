@@ -35,6 +35,8 @@ from aavso_refresh_status import (
     begin_refresh,
     finish_refresh,
     ROUTINE_STATUS_FILE,
+    calculate_routine_recovery_lookback,
+    record_routine_coverage_gap,
 )
 
 
@@ -584,17 +586,6 @@ def update_cached_data(
         ).date()
     )
 
-    if (
-        latest_date >= end_date
-        and not verify_for_atlas
-    ):
-
-        print(
-            f"{target}: cache up to date"
-        )
-
-        return cached_df
-
     if verify_for_atlas:
 
         age_days = (
@@ -608,8 +599,98 @@ def update_cached_data(
 
     else:
 
-        # Routine monitoring uses two days.
-        lookback_days = 2
+        # Calculate routine synchronization recovery
+        # from the last successful AAVSO refresh.
+        #
+        # Normal synchronization uses two days.
+        # Interrupted synchronization may require
+        # up to 30 days of historical recovery.
+        recovery_decision = (
+            calculate_routine_recovery_lookback(
+                target
+            )
+        )
+
+        lookback_days = recovery_decision[
+            "lookback_days"
+        ]
+
+        if recovery_decision["coverage_incomplete"]:
+
+            print(
+                f"WARNING: {target}: Routine AAVSO "
+                "coverage may be incomplete."
+            )
+
+            print(
+                f"Reason: {recovery_decision['reason']}"
+            )
+
+            # Missing synchronization history is
+            # uncertainty, not proof of a gap.
+            #
+            # Only a confirmed interruption beyond
+            # the 30-day limit creates a persistent
+            # coverage-gap warning.
+            if (
+                recovery_decision["reason"]
+                == "Recovery exceeds 30-day limit"
+            ):
+
+                try:
+                    recorded = (
+                        record_routine_coverage_gap(
+                            target,
+                            recovery_decision,
+                        )
+                    )
+
+                    if recorded:
+                        print(
+                            f"{target}: Historical coverage "
+                            "gap recorded."
+                        )
+
+                    else:
+                        # False can mean the gap already
+                        # exists or the decision is stale.
+                        # Do not assume which occurred.
+                        from aavso_refresh_status import (
+                            read_status,
+                        )
+
+                        current = read_status(
+                            ROUTINE_STATUS_FILE
+                        ).get(target)
+
+                        if (
+                            current is None
+                            or not current.get(
+                                "coverage_incomplete",
+                                False
+                            )
+                        ):
+                            raise RuntimeError(
+                                "Coverage gap was not recorded."
+                            )
+
+                except Exception as exc:
+
+                    aavso_failed_targets.add(target)
+
+                    print(
+                        f"WARNING: {target}: Cannot "
+                        "preserve recovery coverage gap."
+                    )
+
+                    print(f"Reason: {exc}")
+
+                    print(
+                        "Routine synchronization blocked. "
+                        "Existing cache preserved."
+                    )
+
+                    return cached_df
 
     print(
         f"{target}: checking for updates"
