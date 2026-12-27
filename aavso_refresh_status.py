@@ -83,6 +83,64 @@ def read_status(path=STATUS_FILE):
                 raise ValueError(f"Future completion timestamp for {target}")
             if finished < started:
                 raise ValueError(f"Completion precedes start for {target}")
+
+        # Validate optional routine synchronization
+        # history without changing the historical
+        # ATLAS verification schema.
+        if path == ROUTINE_STATUS_FILE:
+            has_timestamp = "last_success_at" in record
+            has_lookback = (
+                "last_success_lookback_days" in record
+            )
+
+            if has_timestamp != has_lookback:
+                raise ValueError(
+                    f"Incomplete routine history for {target}"
+                )
+
+            if has_timestamp:
+                success_at = record["last_success_at"]
+                success_lookback = record[
+                    "last_success_lookback_days"
+                ]
+
+                if (success_at is None) != (
+                    success_lookback is None
+                ):
+                    raise ValueError(
+                        f"Inconsistent routine history for {target}"
+                    )
+
+                if success_at is not None:
+                    success_time = _parse_time(success_at)
+
+                    if (
+                        success_time - _utc_now()
+                    ).total_seconds() > 300:
+                        raise ValueError(
+                            f"Future routine success for {target}"
+                        )
+
+                    _validate_lookback(success_lookback)
+
+                    if (
+                        record["status"] == "pending"
+                        and success_time > started
+                    ):
+                        raise ValueError(
+                            f"Routine success follows pending "
+                            f"attempt for {target}"
+                        )
+
+                    if (
+                        record["status"] != "pending"
+                        and success_time > finished
+                    ):
+                        raise ValueError(
+                            f"Routine success follows completion "
+                            f"for {target}"
+                        )
+
     return records
 
 
