@@ -141,6 +141,53 @@ def read_status(path=STATUS_FILE):
                             f"for {target}"
                         )
 
+        if path == ROUTINE_STATUS_FILE:
+
+            has_coverage = (
+                "coverage_incomplete" in record
+            )
+
+            has_reason = (
+                "coverage_gap_reason" in record
+            )
+
+            if has_coverage != has_reason:
+                raise ValueError(
+                    f"Incomplete coverage metadata for {target}"
+                )
+
+            if has_coverage:
+
+                incomplete = record[
+                    "coverage_incomplete"
+                ]
+
+                reason = record[
+                    "coverage_gap_reason"
+                ]
+
+                if not isinstance(incomplete, bool):
+                    raise ValueError(
+                        f"Invalid coverage flag for {target}"
+                    )
+
+                if incomplete:
+
+                    if (
+                        not isinstance(reason, str)
+                        or not reason.strip()
+                    ):
+                        raise ValueError(
+                            f"Missing coverage-gap reason "
+                            f"for {target}"
+                        )
+
+                elif reason is not None:
+                    raise ValueError(
+                        f"Unexpected coverage-gap reason "
+                        f"for {target}"
+                    )
+
     return records
 
 
@@ -225,6 +272,18 @@ def begin_refresh(target, lookback_days, path=STATUS_FILE):
             records[target]["last_success_lookback_days"] = (
                 last_success_lookback
             )
+
+            # Preserve unresolved coverage gaps.
+            # Successful routine synchronization
+            # must not silently clear an older gap.
+            records[target]["coverage_incomplete"] = (
+                previous.get("coverage_incomplete", False)
+            )
+
+            records[target]["coverage_gap_reason"] = (
+                previous.get("coverage_gap_reason")
+            )
+
         _atomic_write(records, path)
     return attempt_id
 
@@ -259,6 +318,246 @@ def finish_refresh(target, attempt_id, success, path=STATUS_FILE):
             )
 
         _atomic_write(records, path)
+
+
+
+def calculate_routine_recovery_lookback(
+    target,
+    now=None,
+    status_path=None,
+):
+    """
+    Calculate bounded routine AAVSO recovery coverage.
+
+    Returns:
+        lookback_days
+        coverage_incomplete
+        reason
+
+    Does not perform network requests or modify
+    synchronization status.
+    """
+
+    _validate_target(target)
+
+    if now is None:
+        now = _utc_now()
+
+    if not isinstance(now, datetime):
+        raise ValueError("Invalid recovery reference time")
+
+    if now.tzinfo is None:
+        raise ValueError(
+            "Recovery reference time must be timezone-aware"
+        )
+
+    now = now.astimezone(timezone.utc)
+
+    if status_path is None:
+        status_path = ROUTINE_STATUS_FILE
+
+    records = read_status(status_path)
+
+    record = records.get(target)
+
+    if record is None:
+        return {
+            "lookback_days": 30,
+            "coverage_incomplete": True,
+            "reason": "No routine synchronization history",
+            "source_attempt_id": None,
+        }
+
+    source_attempt_id = record["attempt_id"]
+
+    last_success = record.get("last_success_at")
+
+    if (
+        last_success is None
+        and record["status"] == "success"
+    ):
+        # Compatibility with older successful
+        # routine synchronization records.
+        last_success = record["completed_at"]
+
+    if last_success is None:
+        return {
+            "lookback_days": 30,
+            "coverage_incomplete": True,
+            "reason": "No previous successful synchronization",
+            "source_attempt_id": source_attempt_id,
+        }
+
+    last_success_time = _parse_time(last_success)
+
+    elapsed_days = (
+        now - last_success_time
+    ).total_seconds() / 86400.0
+
+    if elapsed_days < 0:
+        raise ValueError(
+            "Last synchronization is in the future"
+        )
+
+    # Normal synchronization uses a two-day
+    # lookback. Expand coverage only when more
+    # than one day has elapsed since success.
+    if elapsed_days <= 1.0:
+        required_days = 2
+    else:
+        required_days = (
+            math.ceil(elapsed_days) + 2
+        )
+
+    coverage_incomplete = required_days > 30
+
+    lookback_days = min(
+        30,
+        required_days,
+    )
+
+    return {
+        "lookback_days": lookback_days,
+        "coverage_incomplete": coverage_incomplete,
+        "reason": (
+            "Recovery exceeds 30-day limit"
+            if coverage_incomplete
+            else "Routine synchronization recovery"
+        ),
+        "source_attempt_id": source_attempt_id,
+    }
+
+
+
+def record_routine_coverage_gap(
+    target,
+    recovery_decision,
+    status_path=None,
+):
+    """
+    Persist an unresolved routine AAVSO coverage gap.
+
+    Updates only coverage metadata while holding
+    the status-file lock.
+
+    Does not modify synchronization attempts,
+    timestamps, or historical ATLAS verification.
+    """
+
+    _validate_target(target)
+
+    if status_path is None:
+        status_path = ROUTINE_STATUS_FILE
+
+    status_path = Path(status_path)
+
+    if not isinstance(recovery_decision, dict):
+        raise ValueError("Invalid recovery decision")
+
+    lookback = recovery_decision.get(
+        "lookback_days"
+    )
+
+    incomplete = recovery_decision.get(
+        "coverage_incomplete"
+    )
+
+    reason = recovery_decision.get(
+        "reason"
+    )
+
+    source_attempt_id = recovery_decision.get(
+        "source_attempt_id"
+    )
+
+    if (
+        not isinstance(source_attempt_id, str)
+        or not source_attempt_id
+    ):
+        raise ValueError(
+            "Missing or invalid recovery source attempt ID"
+        )
+
+    _validate_lookback(lookback)
+
+    if lookback > 30:
+        raise ValueError(
+            "Recovery lookback exceeds 30 days"
+        )
+
+    if not isinstance(incomplete, bool):
+        raise ValueError(
+            "Invalid recovery coverage flag"
+        )
+
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError(
+            "Invalid recovery decision reason"
+        )
+
+    with _locked(status_path):
+
+        records = read_status(status_path)
+
+        record = records.get(target)
+
+        if record is None:
+            raise ValueError(
+                f"{target}: No routine synchronization "
+                "record exists."
+            )
+
+        # Reject decisions calculated from a
+        # superseded synchronization attempt.
+        # This comparison occurs under the lock.
+        if record["attempt_id"] != source_attempt_id:
+            return False
+
+        # Never clear an existing unresolved gap.
+        if record.get("coverage_incomplete", False):
+            return False
+
+        # Independently calculate the required
+        # recovery interval from the current
+        # synchronization history.
+        #
+        # The status-file lock remains held.
+        current_decision = (
+            calculate_routine_recovery_lookback(
+                target,
+                status_path=status_path,
+            )
+        )
+
+        if (
+            current_decision["source_attempt_id"]
+            != source_attempt_id
+        ):
+            return False
+
+        if (
+            current_decision["lookback_days"]
+            != lookback
+            or current_decision["coverage_incomplete"]
+            != incomplete
+            or current_decision["reason"]
+            != reason
+        ):
+            return False
+
+        # Complete recovery requires no warning.
+        if not incomplete:
+            return False
+
+        record["coverage_incomplete"] = True
+        record["coverage_gap_reason"] = reason
+
+        _atomic_write(
+            records,
+            status_path,
+        )
+
+        return True
 
 
 def is_refresh_fresh(
