@@ -130,6 +130,8 @@ def begin_refresh(target, lookback_days, path=STATUS_FILE):
     attempt_id = uuid.uuid4().hex
     with _locked(path):
         records = read_status(path)
+        previous = records.get(target, {})
+
         records[target] = {
             "attempt_id": attempt_id,
             "status": "pending",
@@ -137,6 +139,34 @@ def begin_refresh(target, lookback_days, path=STATUS_FILE):
             "completed_at": None,
             "lookback_days": lookback_days,
         }
+
+        if path == ROUTINE_STATUS_FILE:
+            last_success_at = previous.get(
+                "last_success_at"
+            )
+
+            last_success_lookback = previous.get(
+                "last_success_lookback_days"
+            )
+
+            if (
+                last_success_at is None
+                and previous.get("status") == "success"
+            ):
+                last_success_at = previous.get(
+                    "completed_at"
+                )
+                last_success_lookback = previous.get(
+                    "lookback_days"
+                )
+
+            records[target]["last_success_at"] = (
+                last_success_at
+            )
+
+            records[target]["last_success_lookback_days"] = (
+                last_success_lookback
+            )
         _atomic_write(records, path)
     return attempt_id
 
@@ -160,6 +190,16 @@ def finish_refresh(target, attempt_id, success, path=STATUS_FILE):
             raise ValueError("Refresh attempt already completed")
         record["status"] = "success" if success else "failed"
         record["completed_at"] = _utc_now().isoformat()
+
+        if path == ROUTINE_STATUS_FILE and success:
+            record["last_success_at"] = (
+                record["completed_at"]
+            )
+
+            record["last_success_lookback_days"] = (
+                record["lookback_days"]
+            )
+
         _atomic_write(records, path)
 
 
