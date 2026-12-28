@@ -188,6 +188,20 @@ def read_status(path=STATUS_FILE):
                         f"for {target}"
                     )
 
+        if (
+            path == ROUTINE_STATUS_FILE
+            and "historical_coverage_unknown" in record
+        ):
+
+            if not isinstance(
+                record["historical_coverage_unknown"],
+                bool,
+            ):
+                raise ValueError(
+                    f"Invalid historical coverage "
+                    f"uncertainty for {target}"
+                )
+
     return records
 
 
@@ -282,6 +296,19 @@ def begin_refresh(target, lookback_days, path=STATUS_FILE):
 
             records[target]["coverage_gap_reason"] = (
                 previous.get("coverage_gap_reason")
+            )
+
+            # Routine synchronization does not
+            # establish historical completeness.
+            #
+            # Preserve existing uncertainty.
+            # Legacy records without this field
+            # remain conservatively unknown.
+            records[target]["historical_coverage_unknown"] = (
+                previous.get(
+                    "historical_coverage_unknown",
+                    True,
+                )
             )
 
         _atomic_write(records, path)
