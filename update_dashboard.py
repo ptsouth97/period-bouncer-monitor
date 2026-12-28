@@ -45,6 +45,10 @@ from aavso_refresh_status import (
     STATUS_FILE,
 )
 
+from aavso_recovery_obligations import (
+    read_obligations,
+)
+
 
 headers = {
     "Authorization": f"Token {API_TOKEN}"
@@ -344,6 +348,7 @@ def update_cached_data(
     target,
     cache_file,
     verify_for_atlas=False,
+    bounded_monitoring=False,
 ):
     """
     Retrieve and update cached AAVSO photometry.
@@ -361,6 +366,47 @@ def update_cached_data(
     Both modes preserve existing cached data
     when retrieval or validation fails.
     """
+    # Bounded monitoring must never substitute
+    # for historical ATLAS verification.
+    if bounded_monitoring and verify_for_atlas:
+        raise ValueError(
+            "Bounded monitoring cannot be combined "
+            "with ATLAS verification."
+        )
+
+    # The bounded-monitoring implementation
+    # currently supports populated caches only.
+    #
+    # Empty caches use a separate retrieval path
+    # that must not bypass authorization.
+    if bounded_monitoring:
+
+        if not os.path.exists(cache_file):
+            raise ValueError(
+                f"{target}: Bounded monitoring requires "
+                "an existing populated cache."
+            )
+
+        try:
+            bounded_cache = pd.read_csv(
+                cache_file
+            )
+
+        except (
+            OSError,
+            pd.errors.EmptyDataError,
+            pd.errors.ParserError,
+        ) as exc:
+            raise ValueError(
+                f"{target}: Bounded monitoring cache "
+                "cannot be read."
+            ) from exc
+
+        if bounded_cache.empty:
+            raise ValueError(
+                f"{target}: Bounded monitoring cannot "
+                "use an empty cache."
+            )
 
     print(
         f"Using cache file: {cache_file}"
@@ -704,6 +750,70 @@ def update_cached_data(
         lookback_days = recovery_decision[
             "lookback_days"
         ]
+
+        # Explicit opt-in bounded monitoring.
+        #
+        # This permits recent monitoring without
+        # claiming that initial historical recovery
+        # has been completed.
+        #
+        # Historical ATLAS verification remains
+        # independent of this mechanism.
+        if bounded_monitoring:
+
+            try:
+                obligations = read_obligations()
+
+                obligation = obligations.get(target)
+
+                if (
+                    obligation is None
+                    or obligation["recovery_pending"]
+                    is not True
+                ):
+                    raise ValueError(
+                        "No pending initial recovery "
+                        "obligation exists."
+                    )
+
+                if target != "MM Hya":
+                    raise ValueError(
+                        "Bounded monitoring is currently "
+                        "restricted to MM Hya."
+                    )
+
+                lookback_days = 2
+
+                print(
+                    f"{target}: bounded routine "
+                    "monitoring enabled."
+                )
+
+                print(
+                    f"{target}: initial historical "
+                    "recovery remains pending."
+                )
+
+            except (
+                OSError,
+                ValueError,
+            ) as exc:
+
+                aavso_failed_targets.add(target)
+
+                print(
+                    f"WARNING: {target}: Bounded "
+                    "monitoring authorization failed."
+                )
+
+                print(f"Reason: {exc}")
+
+                print(
+                    "AAVSO synchronization blocked. "
+                    "Existing cache preserved."
+                )
+
+                return cached_df
 
         if recovery_decision["coverage_incomplete"]:
 
