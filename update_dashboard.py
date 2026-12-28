@@ -31,12 +31,18 @@ from priority import (
 )
 from contextlib import contextmanager
 
+from aavso_cache_lock import (
+    merge_aavso_cache,
+)
+
 from aavso_refresh_status import (
     begin_refresh,
     finish_refresh,
     ROUTINE_STATUS_FILE,
     calculate_routine_recovery_lookback,
     record_routine_coverage_gap,
+    read_status,
+    STATUS_FILE,
 )
 
 
@@ -227,18 +233,54 @@ def tracked_aavso_refresh(
         raise
 
     finally:
-        if status_path is None:
+
+        effective_status_path = (
+            STATUS_FILE
+            if status_path is None
+            else status_path
+        )
+
+        try:
+
             finish_refresh(
                 target,
                 attempt_id,
                 success=completed,
+                path=effective_status_path,
             )
-        else:
-            finish_refresh(
-                target,
-                attempt_id,
-                success=completed,
-                path=status_path,
+
+        except ValueError as exc:
+
+            # Only the known supersession error
+            # may be handled without propagation.
+            #
+            # All other status validation errors
+            # must remain fail-closed.
+            if str(exc) != (
+                "Unknown or superseded refresh attempt"
+            ):
+                raise
+
+            # An overlapping refresh may have
+            # replaced this attempt's status record.
+            #
+            # Verify supersession rather than
+            # suppressing arbitrary status errors.
+            current_record = read_status(
+                effective_status_path
+            ).get(target)
+
+            if (
+                current_record is None
+                or current_record.get("attempt_id")
+                == attempt_id
+            ):
+
+                raise
+
+            print(
+                f"INFO: {target}: AAVSO refresh "
+                "status superseded by a newer attempt."
             )
 
 
@@ -405,30 +447,43 @@ def update_cached_data(
                     columns=["jd_dbl", "magnitude"]
                 )
 
-            if len(df) > 0:
+            # Merge under the cache lock so another
+            # process cannot lose its observations.
+            #
+            # Empty responses also initialize or
+            # repair an unreadable empty cache.
+            try:
 
-                df.to_csv(
+                cache_df = merge_aavso_cache(
                     cache_file,
-                    index=False
+                    df,
+                    valid_aavso_observation_ids,
                 )
 
-            else:
+            except (
+                OSError,
+                ValueError,
+                pd.errors.ParserError,
+            ) as exc:
 
-                pd.DataFrame(
-                    columns=[
-                        "jd_dbl",
-                        "magnitude"
-                    ]
-                ).to_csv(
-                    cache_file,
-                    index=False
+                aavso_failed_targets.add(target)
+
+                print(
+                    f"WARNING: AAVSO cache update "
+                    f"failed for {target}."
+                )
+
+                print(f"Reason: {exc}")
+
+                return pd.DataFrame(
+                    columns=["jd_dbl", "magnitude"]
                 )
 
             # Confirm success only after the
             # cache has been written.
             mark_success()
 
-            return df
+            return cache_df
 
 
     try:
@@ -483,30 +538,43 @@ def update_cached_data(
                     columns=["jd_dbl", "magnitude"]
                 )
 
-            if len(df) > 0:
+            # Merge under the cache lock so another
+            # process cannot lose its observations.
+            #
+            # Empty responses also initialize or
+            # repair an unreadable empty cache.
+            try:
 
-                df.to_csv(
+                cache_df = merge_aavso_cache(
                     cache_file,
-                    index=False
+                    df,
+                    valid_aavso_observation_ids,
                 )
 
-            else:
+            except (
+                OSError,
+                ValueError,
+                pd.errors.ParserError,
+            ) as exc:
 
-                pd.DataFrame(
-                    columns=[
-                        "jd_dbl",
-                        "magnitude"
-                    ]
-                ).to_csv(
-                    cache_file,
-                    index=False
+                aavso_failed_targets.add(target)
+
+                print(
+                    f"WARNING: AAVSO cache update "
+                    f"failed for {target}."
+                )
+
+                print(f"Reason: {exc}")
+
+                return pd.DataFrame(
+                    columns=["jd_dbl", "magnitude"]
                 )
 
             # Confirm success only after
             # cache handling is complete.
             mark_success()
 
-            return df
+            return cache_df
 
     if len(cached_df) == 0:
 
@@ -553,18 +621,40 @@ def update_cached_data(
 
                 return cached_df
 
-            if len(new_df) > 0:
+            try:
 
-                new_df.to_csv(
+                cache_df = merge_aavso_cache(
                     cache_file,
-                    index=False
+                    new_df,
+                    valid_aavso_observation_ids,
                 )
+
+            except (
+                OSError,
+                ValueError,
+                pd.errors.ParserError,
+            ) as exc:
+
+                aavso_failed_targets.add(target)
+
+                print(
+                    f"WARNING: AAVSO cache update "
+                    f"failed for {target}."
+                )
+
+                print(f"Reason: {exc}")
+
+                print(
+                    "Existing cached observations preserved."
+                )
+
+                return cached_df
 
             # A successful API response with zero
             # observations is still a valid refresh.
             mark_success()
 
-            return new_df
+            return cache_df
 
     latest_jd = (
         cached_df["jd_dbl"]
@@ -734,28 +824,44 @@ def update_cached_data(
 
         # A successful API response with no new
         # observations is still a valid refresh.
+        #
+        # Reread the latest cache under its lock
+        # so concurrent updates are not lost
+        # from the returned DataFrame.
         if len(new_df) == 0:
+
+            try:
+
+                cache_df = merge_aavso_cache(
+                    cache_file,
+                    new_df,
+                    valid_aavso_observation_ids,
+                )
+
+            except (
+                OSError,
+                ValueError,
+                pd.errors.ParserError,
+            ) as exc:
+
+                aavso_failed_targets.add(target)
+
+                print(
+                    f"WARNING: AAVSO cache read "
+                    f"failed for {target}."
+                )
+
+                print(f"Reason: {exc}")
+
+                return cached_df
 
             mark_success()
 
-            return cached_df
+            return cache_df
 
-        combined_df = pd.concat(
-            [
-                cached_df,
-                new_df
-            ],
-            ignore_index=True
-        )
-
-        # Validate cached and downloaded observations
-        # separately. Overlapping IDs are expected.
-        valid_ids = (
-            valid_aavso_observation_ids(cached_df)
-            and valid_aavso_observation_ids(new_df)
-        )
-
-        if not valid_ids:
+        # Validate downloaded observations before
+        # attempting a cache transaction.
+        if not valid_aavso_observation_ids(new_df):
 
             aavso_failed_targets.add(target)
 
@@ -770,25 +876,44 @@ def update_cached_data(
 
             return cached_df
 
+        # The helper acquires a per-cache lock,
+        # rereads the latest cache, validates IDs,
+        # merges observations, and atomically writes.
+        #
+        # This prevents stale cache snapshots from
+        # overwriting observations saved by another
+        # cooperating dashboard process.
+        try:
 
-        combined_df = (
-            combined_df
-            .drop_duplicates(
-                subset=["id"],
-                keep="last"
+            combined_df = merge_aavso_cache(
+                cache_file,
+                new_df,
+                valid_aavso_observation_ids,
             )
-            .sort_values(
-                "jd_dbl"
+
+        except (
+            OSError,
+            ValueError,
+            pd.errors.ParserError,
+        ) as exc:
+
+            aavso_failed_targets.add(target)
+
+            print(
+                f"WARNING: AAVSO cache update failed "
+                f"for {target}."
             )
-        )
 
-        combined_df.to_csv(
-            cache_file,
-            index=False
-        )
+            print(f"Reason: {exc}")
 
-        # Confirm success only after the
-        # updated cache has been written.
+            print(
+                "Existing cached observations preserved."
+            )
+
+            return cached_df
+
+        # Confirm success only after the protected
+        # cache transaction has completed.
         mark_success()
 
         return combined_df
