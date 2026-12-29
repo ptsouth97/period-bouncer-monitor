@@ -1282,7 +1282,8 @@ def main():
 
         df = update_cached_data(
             target,
-            cache_file
+            cache_file,
+            bounded_monitoring=(target == "MM Hya"),
         )
 
         all_data[target] = df
