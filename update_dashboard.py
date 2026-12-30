@@ -1786,8 +1786,10 @@ def main():
 
         if os.path.exists(filepath):
 
+            plot_version = os.stat(filepath).st_mtime_ns
+
             img_html = f'''
-            <img src="plots/{filename}.png"
+            <img src="plots/{filename}.png?v={plot_version}"
             alt="{target} Lightcurve">
             '''
 
